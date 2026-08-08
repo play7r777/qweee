@@ -60,11 +60,15 @@ function BallisticsService.FireBullet(player: Player, config, origin: Vector3, r
 		velocity += config.Gravity * step
 	end
 
+	-- `Shooter` lets the firing client redraw the tracer from its own viewmodel
+	-- barrel.  The authoritative origin is the Tool in the character's hand, which
+	-- sits somewhere else entirely on the shooter's screen.
 	NetworkService.FireAll("Tracer", {
 		Origin = origin,
 		End = position,
 		Color = config.Category == "Sniper" and Color3.fromRGB(248, 215, 111) or Color3.fromRGB(255, 174, 80),
 		ProjectileAssetId = config.ProjectileAssetId,
+		Shooter = player,
 	})
 	if not hitResult then
 		return

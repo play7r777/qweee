@@ -70,4 +70,14 @@ function SecurityService.ValidateUnitInterval(value: any): number?
 	return value
 end
 
+-- Mouse-look sends absolute angles in radians rather than per-tick deltas, so a
+-- dropped packet cannot desync the drone from the pilot's view.  Yaw wraps
+-- freely; the caller clamps pitch to its own limit.
+function SecurityService.ValidateAngle(value: any): number?
+	if typeof(value) ~= "number" or value ~= value or math.abs(value) > 1000 then
+		return nil
+	end
+	return value
+end
+
 return SecurityService

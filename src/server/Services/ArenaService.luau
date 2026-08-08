@@ -44,6 +44,39 @@ local function anchor(instance: Instance)
 	end
 end
 
+-- Imported OBJ groups arrive named after their material (`M_Foliage`), which is
+-- the same convention `AssetLibrary` already keys its fallback palette on.
+local FOLIAGE_PATTERNS = { "foliage", "leaf", "leaves", "bush", "shrub" }
+
+local function isFoliage(name: string): boolean
+	local lower = string.lower(name)
+	for _, pattern in ipairs(FOLIAGE_PATTERNS) do
+		if string.find(lower, pattern, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+-- Green growth is scenery, not cover: players push straight through it and
+-- bullets ignore it.  Only the trunk of a tree stays solid.  The `Foliage` tag
+-- is what the client watches to fade the branches it is standing inside.
+local function softenFoliage(asset: Instance)
+	local function soften(instance: Instance)
+		if instance:IsA("BasePart") and isFoliage(instance.Name) then
+			instance.CanCollide = false
+			instance.CanQuery = false
+			instance.CanTouch = false
+			instance.CastShadow = false
+			CollectionService:AddTag(instance, "Foliage")
+		end
+	end
+	soften(asset)
+	for _, descendant in ipairs(asset:GetDescendants()) do
+		soften(descendant)
+	end
+end
+
 local function scaleAsset(asset: Instance, scale: number)
 	if scale == 1 then
 		return
@@ -62,6 +95,8 @@ local function placeAsset(parent: Instance, placement: MapConfig.AssetPlacement)
 	end
 	asset.Name = placement.Id
 	anchor(asset)
+	-- After `anchor`, which turns collision on for every descendant.
+	softenFoliage(asset)
 	scaleAsset(asset, placement.Scale or 1)
 	local target = CFrame.new(placement.Position) * CFrame.Angles(0, math.rad(placement.Yaw), 0)
 	if asset:IsA("Model") then
@@ -152,10 +187,17 @@ function ArenaService.Build()
 	part(map, "Battlefield", Vector3.new(0, -8, 0), MapConfig.Bounds, Color3.fromRGB(73, 68, 53), Enum.Material.Ground, { "CombatZone" })
 	part(map, "NorthSouthRoad", Vector3.new(0, 0.05, 0), Vector3.new(34, 0.25, 700), Color3.fromRGB(58, 58, 54), Enum.Material.Asphalt, { "CombatZone" })
 	part(map, "EastWestRoad", Vector3.new(0, 0.05, 0), Vector3.new(700, 0.25, 32), Color3.fromRGB(58, 58, 54), Enum.Material.Asphalt, { "CombatZone" })
+	-- Zone volumes are 640x48x250 invisible boxes that overlap each other across
+	-- the middle of the map.  `CanCollide = false` keeps players out of them but
+	-- does nothing for raycasts, so every bullet stopped dead on the first zone
+	-- boundary it crossed and left an impact mark hanging in mid-air.  They exist
+	-- purely to carry the `Zone` attribute, so nothing should ever query them.
 	for _, zone in ipairs(MapConfig.Zones) do
 		local marker = part(map, "Zone_" .. zone.Name, zone.Position, zone.Size, Color3.new(1, 1, 1), Enum.Material.SmoothPlastic, { "CombatZone" })
 		marker.Transparency = 1
 		marker.CanCollide = false
+		marker.CanQuery = false
+		marker.CanTouch = false
 		marker:SetAttribute("Zone", zone.Name)
 	end
 	for teamId, positions in pairs(MapConfig.Spawns) do
@@ -163,6 +205,8 @@ function ArenaService.Build()
 			local spawn = part(map, "Spawn_" .. teamId .. "_" .. tostring(index), position + Vector3.new(0, 0.25, 0), Vector3.new(9, 0.5, 9), Color3.new(1, 1, 1), Enum.Material.ForceField, { "PlayerSpawn" })
 			spawn.Transparency = 1
 			spawn.CanCollide = false
+			spawn.CanQuery = false
+			spawn.CanTouch = false
 			spawn:SetAttribute("TeamId", teamId)
 		end
 	end

@@ -91,12 +91,18 @@ function HudController.Start()
 	RunService.RenderStepped:Connect(function()
 		local tool = activeTool()
 		if tool then
-			ammoLabel.Text = string.format("%s  %d / %d", tool.Name, tool:GetAttribute("Ammo") or 0, tool:GetAttribute("Reserve") or 0)
+			-- The pouch never runs out, so showing a counting reserve would be a
+			-- lie; the magazine is the only number that moves.
+			local reserve = tool:GetAttribute("InfiniteReserve") == true and "∞"
+				or tostring(tool:GetAttribute("Reserve") or 0)
+			local reloading = tool:GetAttribute("Reloading") == true and "  ·  RELOADING" or ""
+			ammoLabel.Text = string.format("%s  %d / %s%s", tool.Name, tool:GetAttribute("Ammo") or 0, reserve, reloading)
 		else
 			ammoLabel.Text = ""
 		end
 		local controllingDrone = player:GetAttribute("CombatState") == "ControllingDrone"
-		statusLabel.Text = controllingDrone and "FPV CONTROL  •  WASD / E C  •  Q PARK" or "G C4  •  H DETONATE  •  M MINE  •  Q FPV"
+		statusLabel.Text = controllingDrone and "FPV CONTROL  •  W / S THRUST  •  MOUSE LOOK  •  F DETONATE  •  Q PARK"
+			or "G C4  •  H DETONATE  •  M MINE  •  C CROUCH  •  Q FPV"
 		sight.Visible = not controllingDrone
 	end)
 	cosmetic.OnClientEvent:Connect(function(effect: string, payload: any)

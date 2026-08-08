@@ -13,6 +13,7 @@ export type WeaponConfig = {
 	FireInterval: number,
 	MagazineSize: number,
 	ReserveAmmo: number,
+	InfiniteReserve: boolean?,
 	ReloadTime: number,
 	MuzzleVelocity: number,
 	Gravity: Vector3,
@@ -41,11 +42,15 @@ local function recoil(points: { Vector2 }): { Vector2 }
 	return points
 end
 
+-- Every weapon reloads from a bottomless pouch: the magazine is the only real
+-- constraint, so the reserve counter never drops and the HUD renders it as ∞.
+local INFINITE_RESERVE = true
+
 local configurations: { [string]: WeaponConfig } = {
 	AK74 = {
 		Id = "AK74", DisplayName = "AK-74", Category = "Rifle", Damage = 32, HeadshotMultiplier = 2.1,
 		AssetId = "weapon_ak74_01", ProjectileAssetId = "bullet_556_01", MuzzleOffset = Vector3.new(0, 0, -2.55), SoundCue = "Weapon.AK74",
-		FireInterval = 0.096, MagazineSize = 30, ReserveAmmo = 120, ReloadTime = 2.45,
+		FireInterval = 0.096, MagazineSize = 30, ReserveAmmo = 120, InfiniteReserve = INFINITE_RESERVE, ReloadTime = 2.45,
 		MuzzleVelocity = 870, Gravity = Vector3.new(0, -85, 0), MaxDistance = 820,
 		DamageFalloffStart = 180, DamageFalloffEnd = 680, MinimumDamageMultiplier = 0.58,
 		BaseSpread = 0.25, MovingSpread = 1.05, JumpingSpread = 2.25,
@@ -56,7 +61,7 @@ local configurations: { [string]: WeaponConfig } = {
 	M4A1 = {
 		Id = "M4A1", DisplayName = "M4A1", Category = "Rifle", Damage = 30, HeadshotMultiplier = 2.15,
 		AssetId = "weapon_m4a1_01", ProjectileAssetId = "bullet_556_01", MuzzleOffset = Vector3.new(0, 0, -2.70), SoundCue = "Weapon.M4A1",
-		FireInterval = 0.082, MagazineSize = 30, ReserveAmmo = 120, ReloadTime = 2.25,
+		FireInterval = 0.082, MagazineSize = 30, ReserveAmmo = 120, InfiniteReserve = INFINITE_RESERVE, ReloadTime = 2.25,
 		MuzzleVelocity = 900, Gravity = Vector3.new(0, -78, 0), MaxDistance = 850,
 		DamageFalloffStart = 200, DamageFalloffEnd = 700, MinimumDamageMultiplier = 0.60,
 		BaseSpread = 0.19, MovingSpread = 0.94, JumpingSpread = 2.10,
@@ -67,7 +72,7 @@ local configurations: { [string]: WeaponConfig } = {
 	GLOCK17 = {
 		Id = "GLOCK17", DisplayName = "Glock 17", Category = "Pistol", Damage = 23, HeadshotMultiplier = 2.0,
 		AssetId = "weapon_glock17_01", ProjectileAssetId = "bullet_9mm_01", MuzzleOffset = Vector3.new(0, 0, -1.25), SoundCue = "Weapon.GLOCK17",
-		FireInterval = 0.15, MagazineSize = 17, ReserveAmmo = 68, ReloadTime = 1.6,
+		FireInterval = 0.15, MagazineSize = 17, ReserveAmmo = 68, InfiniteReserve = INFINITE_RESERVE, ReloadTime = 1.6,
 		MuzzleVelocity = 430, Gravity = Vector3.new(0, -95, 0), MaxDistance = 280,
 		DamageFalloffStart = 60, DamageFalloffEnd = 210, MinimumDamageMultiplier = 0.62,
 		BaseSpread = 0.42, MovingSpread = 0.90, JumpingSpread = 1.80,
@@ -78,7 +83,7 @@ local configurations: { [string]: WeaponConfig } = {
 	M24 = {
 		Id = "M24", DisplayName = "M24", Category = "Sniper", Damage = 96, HeadshotMultiplier = 2.25,
 		AssetId = "weapon_m24_01", ProjectileAssetId = "bullet_762_01", MuzzleOffset = Vector3.new(0, 0, -3.70), SoundCue = "Weapon.M24",
-		FireInterval = 1.15, MagazineSize = 5, ReserveAmmo = 25, ReloadTime = 2.95,
+		FireInterval = 1.15, MagazineSize = 5, ReserveAmmo = 25, InfiniteReserve = INFINITE_RESERVE, ReloadTime = 2.95,
 		MuzzleVelocity = 1180, Gravity = Vector3.new(0, -72, 0), MaxDistance = 1450,
 		DamageFalloffStart = 500, DamageFalloffEnd = 1250, MinimumDamageMultiplier = 0.78,
 		BaseSpread = 0.04, MovingSpread = 1.55, JumpingSpread = 3.2,
@@ -89,7 +94,7 @@ local configurations: { [string]: WeaponConfig } = {
 	RPK = {
 		Id = "RPK", DisplayName = "RPK", Category = "LMG", Damage = 34, HeadshotMultiplier = 2.05,
 		AssetId = "weapon_rpk_01", ProjectileAssetId = "bullet_762_01", MuzzleOffset = Vector3.new(0, 0, -3.15), SoundCue = "Weapon.RPK",
-		FireInterval = 0.105, MagazineSize = 75, ReserveAmmo = 150, ReloadTime = 4.1,
+		FireInterval = 0.105, MagazineSize = 75, ReserveAmmo = 150, InfiniteReserve = INFINITE_RESERVE, ReloadTime = 4.1,
 		MuzzleVelocity = 850, Gravity = Vector3.new(0, -88, 0), MaxDistance = 820,
 		DamageFalloffStart = 170, DamageFalloffEnd = 670, MinimumDamageMultiplier = 0.57,
 		BaseSpread = 0.34, MovingSpread = 1.35, JumpingSpread = 2.7,
@@ -100,7 +105,7 @@ local configurations: { [string]: WeaponConfig } = {
 	RPG7 = {
 		Id = "RPG7", DisplayName = "RPG-7", Category = "Rocket", Damage = 0, HeadshotMultiplier = 1,
 		AssetId = "weapon_rpg7_01", ProjectileAssetId = "rocket_rpg7_01", MuzzleOffset = Vector3.new(0, 0, -2.90), SoundCue = "Weapon.RPG7",
-		FireInterval = 1.0, MagazineSize = 1, ReserveAmmo = 4, ReloadTime = 3.7,
+		FireInterval = 1.0, MagazineSize = 1, ReserveAmmo = 4, InfiniteReserve = INFINITE_RESERVE, ReloadTime = 3.7,
 		MuzzleVelocity = 145, Gravity = Vector3.new(0, -38, 0), MaxDistance = 700,
 		DamageFalloffStart = 0, DamageFalloffEnd = 1, MinimumDamageMultiplier = 1,
 		BaseSpread = 0.18, MovingSpread = 1.25, JumpingSpread = 2.5,

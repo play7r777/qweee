@@ -41,7 +41,12 @@ WeaponService.Init(NetworkService, SecurityService, PlayerStateService, Ballisti
 
 local missingAssets = AssetLibrary.GetMissingAssetIds()
 if #missingAssets > 0 then
-	warn("[FrontlineAssets] " .. tostring(#missingAssets) .. " templates are still placeholders. Import OBJ files into ReplicatedStorage/AssetTemplates.")
+	-- Naming the ids makes the Studio handoff actionable: every id maps 1:1 to
+	-- `assets/frontline/models/<id>.obj`, so the fix is always a single import.
+	warn(
+		("[FrontlineAssets] %d template(s) still fall back to placeholders: %s. Import assets/frontline/models/<id>.obj into ReplicatedStorage/AssetTemplates and keep the imported name identical to the id.")
+			:format(#missingAssets, table.concat(missingAssets, ", "))
+	)
 end
 
 print("[Frontline] Server-authoritative PvP services initialized.")

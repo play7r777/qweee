@@ -10,12 +10,14 @@ local NetworkProtocol = {
 	WeaponFire = "Weapon.Fire",
 	WeaponReload = "Weapon.Reload",
 	WeaponEquip = "Weapon.Equip",
+	WeaponCrouch = "Weapon.Crouch",
 	C4Place = "C4.Place",
 	C4Detonate = "C4.Detonate",
 	MinePlace = "Mine.Place",
 	DroneLaunch = "Drone.Launch",
 	DroneExit = "Drone.Exit",
 	DroneInput = "Drone.Input",
+	DroneDetonate = "Drone.Detonate",
 }
 
 return table.freeze(NetworkProtocol)

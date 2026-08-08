@@ -71,6 +71,22 @@ local function createViewmodel(tool: Tool)
 	setSourceVisibility(tool, true)
 end
 
+-- The barrel tip of the *rendered* weapon.  The server's tracer origin is the
+-- Tool in the character's hand, which on the shooter's own screen is nowhere
+-- near where they see the gun, so local effects re-anchor to this instead.
+function ViewmodelController.GetMuzzlePosition(): Vector3?
+	local model = viewmodel
+	if not model or not model.Parent then
+		return nil
+	end
+	local root = model.PrimaryPart
+	local muzzle = root and root:FindFirstChild("Muzzle")
+	if muzzle and muzzle:IsA("Attachment") then
+		return muzzle.WorldPosition
+	end
+	return nil
+end
+
 local function bindTool(tool: Tool)
 	if tool:GetAttribute("CombatTool") ~= true then
 		return

@@ -3,7 +3,9 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
 
+local MathUtil = require(ReplicatedStorage.Shared.Util.MathUtil)
 local Protocol = require(ReplicatedStorage.Shared.NetworkProtocol)
 local Weapons = require(ReplicatedStorage.Shared.Config.Weapons)
 local WeaponModelFactory = require(script.Parent.WeaponModelFactory)
@@ -14,6 +16,7 @@ type WeaponState = {
 	LastShotAt: number,
 	ShotIndex: number,
 	Reloading: boolean,
+	ReloadToken: number,
 	Heat: number,
 	OverheatedUntil: number,
 	LastHeatSyncAt: number,
@@ -40,10 +43,38 @@ local function stateFor(player: Player, weaponId: string, config): WeaponState
 	local result = playerStates(player)
 	local state = result[weaponId]
 	if not state then
-		state = { Ammo = config.MagazineSize, Reserve = config.ReserveAmmo, LastShotAt = 0, ShotIndex = 0, Reloading = false, Heat = 0, OverheatedUntil = 0, LastHeatSyncAt = 0 }
+		state = {
+			Ammo = config.MagazineSize,
+			Reserve = config.ReserveAmmo,
+			LastShotAt = 0,
+			ShotIndex = 0,
+			Reloading = false,
+			ReloadToken = 0,
+			Heat = 0,
+			OverheatedUntil = 0,
+			LastHeatSyncAt = 0,
+		}
 		result[weaponId] = state
 	end
 	return state
+end
+
+-- Searches the backpack as well as the character.  Publishing only to an
+-- *equipped* tool used to strand its attributes: swapping weapons mid-reload
+-- left `Reloading = true` and `Ammo = 0` on the tool forever, which is what
+-- froze a magazine at 0 with no way to reload it.
+local function findTool(player: Player, weaponId: string): Tool?
+	local backpack = player:FindFirstChildOfClass("Backpack")
+	for _, container in ipairs({ player.Character, backpack }) do
+		if container then
+			for _, child in ipairs(container:GetChildren()) do
+				if child:IsA("Tool") and child:GetAttribute("WeaponId") == weaponId then
+					return child
+				end
+			end
+		end
+	end
+	return nil
 end
 
 local function equippedTool(player: Player, weaponId: string): Tool?
@@ -63,11 +94,12 @@ local function publishState(player: Player, weaponId: string, tool: Tool?, state
 	player:SetAttribute("Ammo_" .. weaponId, state.Ammo)
 	player:SetAttribute("Reserve_" .. weaponId, state.Reserve)
 	player:SetAttribute("Heat_" .. weaponId, state.Heat)
-	if tool then
-		tool:SetAttribute("Ammo", state.Ammo)
-		tool:SetAttribute("Reserve", state.Reserve)
-		tool:SetAttribute("Reloading", state.Reloading)
-		tool:SetAttribute("Heat", state.Heat)
+	local target = tool or findTool(player, weaponId)
+	if target then
+		target:SetAttribute("Ammo", state.Ammo)
+		target:SetAttribute("Reserve", state.Reserve)
+		target:SetAttribute("Reloading", state.Reloading)
+		target:SetAttribute("Heat", state.Heat)
 	end
 end
 
@@ -80,6 +112,9 @@ local function createTool(weaponId: string, config): Tool
 	tool:SetAttribute("CombatTool", true)
 	tool:SetAttribute("WeaponId", weaponId)
 	tool:SetAttribute("Automatic", config.Automatic)
+	tool:SetAttribute("FireInterval", config.FireInterval)
+	tool:SetAttribute("MagazineSize", config.MagazineSize)
+	tool:SetAttribute("InfiniteReserve", config.InfiniteReserve == true)
 	local handle = Instance.new("Part")
 	handle.Name = "Handle"
 	handle.Size = Vector3.new(0.28, 0.32, 0.55)
@@ -125,6 +160,11 @@ local function giveLoadout(player: Player)
 			local tool = createTool(weaponId, config)
 			local state = stateFor(player, weaponId, config)
 			publishState(player, weaponId, tool, state)
+			-- Re-publishing on equip guarantees the HUD and the client fire gate
+			-- always read the server's current magazine, never a stale snapshot.
+			tool.Equipped:Connect(function()
+				publishState(player, weaponId, tool, stateFor(player, weaponId, config))
+			end)
 			tool.Parent = backpack
 		end
 	end
@@ -133,14 +173,55 @@ local function giveLoadout(player: Player)
 	player:SetAttribute("DroneCharges", 1)
 end
 
+local function reject(player: Player, weaponId: string, shotId: any)
+	if typeof(shotId) == "number" then
+		NetworkService.FireClient(player, "Weapon.Rejected", { WeaponId = weaponId, ShotId = shotId })
+	end
+end
+
+-- Resolves what the crosshair is actually covering, then aims the barrel at
+-- that exact point.  Firing the muzzle along the raw camera vector leaves the
+-- two lines parallel, which is why rounds used to land above the reticle.
+local function solveFireDirection(character: Model, config, eye: Vector3, aimDirection: Vector3, origin: Vector3): Vector3
+	local parameters = RaycastParams.new()
+	parameters.FilterType = Enum.RaycastFilterType.Exclude
+	parameters.FilterDescendantsInstances = { character }
+	parameters.IgnoreWater = true
+
+	local reach = config.MaxDistance
+	local hit = Workspace:Raycast(eye, aimDirection * reach, parameters)
+	local aimPoint = hit and hit.Position or eye + aimDirection * reach
+
+	-- Two passes of drop compensation put the round on the reticle at every
+	-- range instead of only at point blank, while keeping real bullet travel.
+	local target = aimPoint
+	for _ = 1, 2 do
+		local distance = (target - origin).Magnitude
+		if distance < 0.05 then
+			return aimDirection
+		end
+		local flightTime = distance / math.max(config.MuzzleVelocity, 1)
+		target = aimPoint - config.Gravity * 0.5 * flightTime * flightTime
+	end
+
+	local solved = target - origin
+	if solved.Magnitude < 0.05 then
+		return aimDirection
+	end
+	return solved.Unit
+end
+
 local function handleFire(player: Player, payload: any)
 	if typeof(payload) ~= "table" or typeof(payload.WeaponId) ~= "string" then
 		return
 	end
-	if not SecurityService.Consume(player, "weapon.request", 28, 1) then
+	-- Headroom above every configured fire rate; the client gates itself, so
+	-- this only ever catches genuine flooding.
+	if not SecurityService.Consume(player, "weapon.request", 45, 1) then
 		return
 	end
 	if not PlayerStateService.IsAlive(player) or PlayerStateService.GetCombatState(player) ~= "Normal" then
+		reject(player, payload.WeaponId, payload.ShotId)
 		return
 	end
 	local config = Weapons.Get(payload.WeaponId)
@@ -151,20 +232,40 @@ local function handleFire(player: Player, payload: any)
 	local tool = equippedTool(player, config.Id)
 	local direction = SecurityService.ValidateDirection(payload.Direction)
 	if not character or not tool or not direction then
+		reject(player, config.Id, payload.ShotId)
 		return
 	end
-	if not SecurityService.ValidateOrigin(character, payload.Origin, 7) or not SecurityService.ValidateTimestamp(payload.Timestamp, 0.8) then
+	if not SecurityService.ValidateTimestamp(payload.Timestamp, 1.5) then
+		reject(player, config.Id, payload.ShotId)
 		return
 	end
 	local origin = muzzleOrigin(tool, config)
-	if not origin or (payload.Origin - origin).Magnitude > 3.5 then
+	if not origin then
+		reject(player, config.Id, payload.ShotId)
 		return
 	end
 	local state = stateFor(player, config.Id, config)
 	local now = os.clock()
-	if state.Reloading or now < state.OverheatedUntil or now - state.LastShotAt < config.FireInterval * 0.88 or state.Ammo <= 0 then
+	-- 0.8 leaves room for network jitter.  At 0.88 a burst that arrived a few
+	-- milliseconds early was dropped after the client had already kicked.
+	if state.Reloading or now < state.OverheatedUntil or now - state.LastShotAt < config.FireInterval * 0.8 or state.Ammo <= 0 then
+		reject(player, config.Id, payload.ShotId)
 		return
 	end
+
+	-- The eye is the ray origin for aim resolution.  The client's camera is
+	-- trusted only while it sits on the head; otherwise the head itself is used
+	-- so a moving player never loses a shot to replication lag.
+	local head = character:FindFirstChild("Head") or character:FindFirstChild("HumanoidRootPart")
+	if not head or not head:IsA("BasePart") then
+		reject(player, config.Id, payload.ShotId)
+		return
+	end
+	local eye = head.Position
+	if MathUtil.IsFiniteVector3(payload.CameraPosition) and (payload.CameraPosition - eye).Magnitude <= 8 then
+		eye = payload.CameraPosition
+	end
+
 	state.LastShotAt = now
 	state.ShotIndex += 1
 	state.Ammo -= 1
@@ -177,16 +278,24 @@ local function handleFire(player: Player, payload: any)
 	end
 	publishState(player, config.Id, tool, state)
 	PlayerStateService.ClearSpawnProtection(player)
+	-- Confirming the round is what releases the client's recoil kick.
+	if typeof(payload.ShotId) == "number" then
+		NetworkService.FireClient(player, "Weapon.Confirmed", { WeaponId = config.Id, ShotId = payload.ShotId })
+	end
 	NetworkService.FireAll("Sound", { Cue = config.SoundCue, Position = origin })
+	local fireDirection = solveFireDirection(character, config, eye, direction, origin)
 	if config.Projectile then
-		ProjectileService.Launch(player, config, origin, direction)
+		ProjectileService.Launch(player, config, origin, fireDirection)
 	else
-		BallisticsService.FireBullet(player, config, origin, direction, state.ShotIndex)
+		BallisticsService.FireBullet(player, config, origin, fireDirection, state.ShotIndex)
 	end
 end
 
 local function handleReload(player: Player, payload: any)
 	if typeof(payload) ~= "table" or typeof(payload.WeaponId) ~= "string" then
+		return
+	end
+	if not SecurityService.Consume(player, "weapon.reload", 12, 1) then
 		return
 	end
 	local config = Weapons.Get(payload.WeaponId)
@@ -195,10 +304,13 @@ local function handleReload(player: Player, payload: any)
 		return
 	end
 	local state = stateFor(player, config.Id, config)
-	if state.Reloading or state.Ammo >= config.MagazineSize or state.Reserve <= 0 then
+	local infinite = config.InfiniteReserve == true
+	if state.Reloading or state.Ammo >= config.MagazineSize or (not infinite and state.Reserve <= 0) then
 		return
 	end
 	state.Reloading = true
+	state.ReloadToken += 1
+	local token = state.ReloadToken
 	publishState(player, config.Id, tool, state)
 	local handle = tool:FindFirstChild("Handle")
 	NetworkService.FireAll("Sound", {
@@ -209,13 +321,51 @@ local function handleReload(player: Player, payload: any)
 		if not player.Parent then
 			return
 		end
-		local currentTool = equippedTool(player, config.Id)
-		local amount = math.min(config.MagazineSize - state.Ammo, state.Reserve)
+		-- A newer reload, a respawn or a fresh loadout invalidates this one.
+		if playerStates(player)[config.Id] ~= state or state.ReloadToken ~= token then
+			return
+		end
+		local wanted = config.MagazineSize - state.Ammo
+		local amount = infinite and wanted or math.min(wanted, state.Reserve)
 		state.Ammo += amount
-		state.Reserve -= amount
+		if not infinite then
+			state.Reserve -= amount
+		end
 		state.Reloading = false
-		publishState(player, config.Id, currentTool, state)
+		publishState(player, config.Id, nil, state)
 	end)
+end
+
+-- Crouching is server-owned so the reduced speed and lowered hitbox are the
+-- same for the shooter and for everyone shooting at them.
+local STANDING_SPEED = 16
+local CROUCH_SPEED = 7.5
+local CROUCH_HIP_DROP = 1.35
+
+local function applyCrouch(player: Player, crouching: boolean)
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not humanoid then
+		return
+	end
+	-- Drone control already zeroes movement; don't fight it.
+	if PlayerStateService.GetCombatState(player) ~= "Normal" then
+		return
+	end
+	player:SetAttribute("Crouching", crouching)
+	humanoid.WalkSpeed = crouching and CROUCH_SPEED or STANDING_SPEED
+	humanoid.JumpPower = crouching and 0 or 50
+	humanoid.HipHeight = crouching and (2 - CROUCH_HIP_DROP) or 2
+end
+
+local function handleCrouch(player: Player, payload: any)
+	if typeof(payload) ~= "table" or typeof(payload.Crouching) ~= "boolean" then
+		return
+	end
+	if not SecurityService.Consume(player, "weapon.crouch", 8, 1) or not PlayerStateService.IsAlive(player) then
+		return
+	end
+	applyCrouch(player, payload.Crouching)
 end
 
 function WeaponService.Init(networkService, securityService, playerStateService, ballisticsService, projectileService)
@@ -226,11 +376,14 @@ function WeaponService.Init(networkService, securityService, playerStateService,
 	ProjectileService = projectileService
 	NetworkService.Bind(Protocol.WeaponFire, handleFire)
 	NetworkService.Bind(Protocol.WeaponReload, handleReload)
+	NetworkService.Bind(Protocol.WeaponCrouch, handleCrouch)
 	local function hookPlayer(player: Player)
 		player.CharacterAdded:Connect(function()
+			player:SetAttribute("Crouching", false)
 			task.defer(giveLoadout, player)
 		end)
 		if player.Character then
+			player:SetAttribute("Crouching", false)
 			task.defer(giveLoadout, player)
 		end
 	end
@@ -249,7 +402,7 @@ function WeaponService.Init(networkService, securityService, playerStateService,
 					state.Heat = math.max(0, state.Heat - config.CoolingRate * deltaTime)
 					if os.clock() - state.LastHeatSyncAt >= 0.1 or state.Heat == 0 then
 						state.LastHeatSyncAt = os.clock()
-						publishState(player, weaponId, equippedTool(player, weaponId), state)
+						publishState(player, weaponId, nil, state)
 					end
 				end
 			end

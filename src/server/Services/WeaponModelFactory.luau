@@ -132,19 +132,103 @@ local function importedVisual(tool: Tool, handle: BasePart, config): Model?
 	return visual
 end
 
+-- Measures the assembled weapon in Handle space so the muzzle can be pinned to
+-- the real barrel tip.  The hand-authored `MuzzleOffset` only ever described the
+-- fallback rifle and sat halfway down the bore, which made tracers appear to
+-- leave the middle of the gun.
+local CORNER_SIGNS = { -1, 1 }
+
+local function boundsInHandleSpace(visual: Model, handle: BasePart): (Vector3?, Vector3?)
+	local minimum: Vector3? = nil
+	local maximum: Vector3? = nil
+	local inverse = handle.CFrame:Inverse()
+	for _, descendant in ipairs(visual:GetDescendants()) do
+		if descendant:IsA("BasePart") then
+			local relative = inverse * descendant.CFrame
+			local half = descendant.Size / 2
+			for _, sx in ipairs(CORNER_SIGNS) do
+				for _, sy in ipairs(CORNER_SIGNS) do
+					for _, sz in ipairs(CORNER_SIGNS) do
+						local corner = (relative * CFrame.new(sx * half.X, sy * half.Y, sz * half.Z)).Position
+						minimum = minimum and minimum:Min(corner) or corner
+						maximum = maximum and maximum:Max(corner) or corner
+					end
+				end
+			end
+		end
+	end
+	return minimum, maximum
+end
+
+-- The part reaching furthest down the barrel axis is the barrel itself, so its
+-- centre gives the bore line for both the fallback build and Studio imports.
+local function boreAxis(visual: Model, handle: BasePart, frontZ: number): (number, number)
+	local inverse = handle.CFrame:Inverse()
+	local best: BasePart? = nil
+	local bestZ = math.huge
+	for _, descendant in ipairs(visual:GetDescendants()) do
+		if descendant:IsA("BasePart") then
+			local relative = inverse * descendant.CFrame
+			local extent = relative.Position.Z
+				- (math.abs(relative.LookVector.Z) * descendant.Size.Z
+					+ math.abs(relative.RightVector.Z) * descendant.Size.X
+					+ math.abs(relative.UpVector.Z) * descendant.Size.Y) / 2
+			if extent < bestZ then
+				bestZ = extent
+				best = descendant
+			end
+		end
+	end
+	if best and bestZ <= frontZ + 0.35 then
+		local centre = (inverse * best.CFrame).Position
+		return centre.X, centre.Y
+	end
+	return 0, 0
+end
+
+local function attachMuzzle(visual: Model, handle: BasePart, config): Vector3
+	local minimum, maximum = boundsInHandleSpace(visual, handle)
+	local position: Vector3
+	if minimum and maximum then
+		local boreX, boreY = boreAxis(visual, handle, minimum.Z)
+		-- Sit a hair past the tip so the flash and tracer never start inside the
+		-- barrel mesh.
+		position = Vector3.new(boreX, boreY, minimum.Z - 0.06)
+	else
+		position = config.MuzzleOffset
+	end
+
+	local muzzle = handle:FindFirstChild("Muzzle")
+	if not muzzle or not muzzle:IsA("Attachment") then
+		muzzle = Instance.new("Attachment")
+		muzzle.Name = "Muzzle"
+		muzzle.Parent = handle
+	end
+	;(muzzle :: Attachment).Position = position
+
+	-- The viewmodel is a clone of `WeaponVisual` alone, so it needs its own copy
+	-- of the muzzle to render first-person tracers from the right spot.
+	local root = visual.PrimaryPart
+	if root then
+		local mirrored = root:FindFirstChild("Muzzle")
+		if not mirrored or not mirrored:IsA("Attachment") then
+			mirrored = Instance.new("Attachment")
+			mirrored.Name = "Muzzle"
+			mirrored.Parent = root
+		end
+		;(mirrored :: Attachment).WorldPosition = handle.CFrame * position
+	end
+	return position
+end
+
 function WeaponModelFactory.Attach(tool: Tool, config)
 	local handle = tool:FindFirstChild("Handle")
 	if not handle or not handle:IsA("BasePart") then
 		return
 	end
 	handle.Transparency = 1
-	local muzzle = Instance.new("Attachment")
-	muzzle.Name = "Muzzle"
-	muzzle.Position = config.MuzzleOffset
-	muzzle.Parent = handle
-	if not importedVisual(tool, handle, config) then
-		fallbackVisual(tool, handle, config)
-	end
+	local visual = importedVisual(tool, handle, config) or fallbackVisual(tool, handle, config)
+	attachMuzzle(visual, handle, config)
 end
 
 return WeaponModelFactory

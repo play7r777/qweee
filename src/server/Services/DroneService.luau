@@ -8,6 +8,9 @@ local Workspace = game:GetService("Workspace")
 local DroneConfig = require(ReplicatedStorage.Shared.Config.DroneConfig)
 local Protocol = require(ReplicatedStorage.Shared.NetworkProtocol)
 
+-- `Yaw` and `Pitch` are absolute look angles in radians, not steering rates: the
+-- client owns where the mouse is pointing and the server mirrors it, so a lost
+-- input packet can never leave the drone facing somewhere the pilot is not.
 type Controls = { Throttle: number, Yaw: number, Pitch: number }
 type Session = {
 	Model: Model,
@@ -56,7 +59,8 @@ local function stopControlling(session: Session, parked: boolean)
 	session.Controlling = false
 	session.Parked = parked
 	session.Speed = 0
-	session.Controls = { Throttle = 0, Yaw = 0, Pitch = 0 }
+	-- Keep the orientation the pilot let go of; only the throttle is zeroed.
+	session.Controls = { Throttle = 0, Yaw = session.Controls.Yaw, Pitch = session.Controls.Pitch }
 	restorePlayer(session.Owner)
 	NetworkService.FireClient(session.Owner, "Drone.Ended", { Parked = parked })
 end
@@ -115,13 +119,17 @@ local function createDrone(player: Player): Session?
 	model.PrimaryPart = core
 	model.Parent = droneFolder()
 	CollectionService:AddTag(model, "FPVDrone")
+	-- Seed the look angles from the launch heading so the very first frame — the
+	-- one before any input packet lands — already points where the pilot was
+	-- facing, instead of snapping when the mouse first moves.
+	local pitch, yaw = core.CFrame:ToEulerAnglesYXZ()
 	return {
 		Model = model,
 		Core = core,
 		Owner = player,
-		Orientation = core.CFrame,
+		Orientation = core.CFrame.Rotation,
 		Speed = 0,
-		Controls = { Throttle = 0, Yaw = 0, Pitch = 0 },
+		Controls = { Throttle = 0, Yaw = yaw, Pitch = pitch },
 		Age = 0,
 		Controlling = true,
 		Parked = false,
@@ -188,12 +196,25 @@ local function input(player: Player, payload: any)
 		return
 	end
 	local throttle = SecurityService.ValidateUnitInterval(payload.Throttle)
-	local yaw = SecurityService.ValidateUnitInterval(payload.Yaw)
-	local pitch = SecurityService.ValidateUnitInterval(payload.Pitch)
+	local yaw = SecurityService.ValidateAngle(payload.Yaw)
+	local pitch = SecurityService.ValidateAngle(payload.Pitch)
 	if not throttle or not yaw or not pitch then
 		return
 	end
-	session.Controls = { Throttle = throttle, Yaw = yaw, Pitch = pitch }
+	local limit = math.rad(DroneConfig.PitchLimit)
+	session.Controls = { Throttle = throttle, Yaw = yaw, Pitch = math.clamp(pitch, -limit, limit) }
+end
+
+-- The pilot's own kill switch.  A drone that has settled against the ground used
+-- to be unreachable: it could not be shot from the pilot's seat and impact never
+-- armed it, so it just sat there.  This detonates it wherever it is, whether the
+-- pilot is still flying it or parked it earlier.
+local function detonate(player: Player)
+	local session = sessions[player]
+	if not session or not SecurityService.Consume(player, "drone.detonate", 3, 1) then
+		return
+	end
+	destroySession(session, player, true)
 end
 
 function DroneService.HitByBullet(instance: Instance, attacker: Player): boolean
@@ -210,6 +231,57 @@ function DroneService.HitByBullet(instance: Instance, attacker: Player): boolean
 	return false
 end
 
+-- Everything the drone must not collide with: itself, and the pilot's body,
+-- which is standing right next to it at launch.
+local function flightParams(session: Session): RaycastParams
+	local parameters = RaycastParams.new()
+	parameters.FilterType = Enum.RaycastFilterType.Exclude
+	parameters.FilterDescendantsInstances = { session.Owner.Character :: any, session.Model }
+	parameters.IgnoreWater = true
+	return parameters
+end
+
+-- Moves the hull by `displacement`, skimming along whatever it runs into rather
+-- than stopping dead.  The old code zeroed the speed and re-pinned the drone to
+-- the same contact point every frame, which is what made it look frozen and
+-- unrecoverable as soon as it touched the ground.
+--
+-- Also reports the sharpest closing speed of the frame — only the component
+-- driven straight into a surface counts, so grazing along a wall stays cheap
+-- while flying nose-first into one does not.
+local function sweep(session: Session, displacement: Vector3, parameters: RaycastParams): (Vector3, number)
+	local position = session.Core.Position
+	local remaining = displacement
+	local impact = 0
+	for _ = 1, 2 do
+		if remaining.Magnitude < 1e-4 then
+			break
+		end
+		local hit = Workspace:Raycast(position, remaining, parameters)
+		if not hit then
+			position += remaining
+			break
+		end
+		impact = math.max(impact, math.abs(session.Speed) * math.abs(remaining.Unit:Dot(hit.Normal)))
+		local travelled = (hit.Position - position).Magnitude
+		position = hit.Position + hit.Normal * DroneConfig.SurfaceClearance
+		-- Whatever is left of this frame's motion continues along the surface, so
+		-- the drone slides across the ground instead of sticking to it.
+		local leftover = remaining.Unit * math.max(0, remaining.Magnitude - travelled)
+		remaining = (leftover - hit.Normal * leftover:Dot(hit.Normal)) * DroneConfig.SlideDamping
+		session.Speed *= DroneConfig.SlideDamping
+	end
+
+	-- A purely horizontal sweep never sees the floor directly underneath, so hold
+	-- the hull off it explicitly.  Without this a low pass ends up inside terrain
+	-- and the next forward ray starts from solid ground.
+	local ground = Workspace:Raycast(position, Vector3.new(0, -DroneConfig.SurfaceClearance, 0), parameters)
+	if ground then
+		position = ground.Position + Vector3.new(0, DroneConfig.SurfaceClearance, 0)
+	end
+	return position, impact
+end
+
 function DroneService.Init(networkService, securityService, playerStateService, explosionService)
 	NetworkService = networkService
 	SecurityService = securityService
@@ -218,6 +290,7 @@ function DroneService.Init(networkService, securityService, playerStateService, 
 	NetworkService.Bind(Protocol.DroneLaunch, launchOrReenter)
 	NetworkService.Bind(Protocol.DroneExit, exitControl)
 	NetworkService.Bind(Protocol.DroneInput, input)
+	NetworkService.Bind(Protocol.DroneDetonate, detonate)
 	RunService.Heartbeat:Connect(function(deltaTime)
 		for _, session in pairs(sessions) do
 			if not session.Core.Parent then
@@ -230,10 +303,9 @@ function DroneService.Init(networkService, securityService, playerStateService, 
 				continue
 			end
 			if session.Parked then
-				local position = session.Core.Position
-				local climb = math.min(DroneConfig.MaxSpeed * 0.45 * deltaTime, math.max(0, DroneConfig.ParkAltitude - position.Y))
-				local parkedPosition = position + Vector3.new(0, climb, 0)
-				session.Model:PivotTo(CFrame.lookAt(parkedPosition, parkedPosition + session.Orientation.LookVector))
+				-- A parked drone holds exactly where the pilot left it.  It used to
+				-- climb to a fixed altitude, which read as the drone flying off on
+				-- its own the moment you stepped out of it.
 				continue
 			end
 			local root = session.Owner.Character and session.Owner.Character:FindFirstChild("HumanoidRootPart")
@@ -241,22 +313,33 @@ function DroneService.Init(networkService, securityService, playerStateService, 
 				stopControlling(session, true)
 				continue
 			end
-			local turn = math.rad(DroneConfig.TurnRate) * deltaTime
-			session.Orientation = session.Orientation * CFrame.Angles(-session.Controls.Pitch * turn, session.Controls.Yaw * turn, 0)
-			session.Speed = math.clamp(session.Speed + session.Controls.Throttle * DroneConfig.Acceleration * deltaTime, 0, DroneConfig.MaxSpeed)
-			local displacement = session.Orientation.LookVector * session.Speed * deltaTime
-			local parameters = RaycastParams.new()
-			parameters.FilterType = Enum.RaycastFilterType.Exclude
-			parameters.FilterDescendantsInstances = { session.Owner.Character :: Model, session.Model }
-			local hit = Workspace:Raycast(session.Core.Position, displacement, parameters)
-			if hit then
-				-- Impact no longer detonates the drone: only a bullet can destroy it.
-				session.Speed = 0
-				local position = hit.Position - session.Orientation.LookVector * 0.18
-				session.Model:PivotTo(CFrame.lookAt(position, position + session.Orientation.LookVector))
+
+			-- Orientation is the pilot's look angle, applied outright.  Yaw about
+			-- world up then pitch about the drone's own right keeps the horizon
+			-- level, exactly like the first-person camera it mirrors.
+			session.Orientation = CFrame.fromEulerAnglesYXZ(session.Controls.Pitch, session.Controls.Yaw, 0)
+
+			local throttle = session.Controls.Throttle
+			if throttle > 0 then
+				session.Speed = math.min(session.Speed + throttle * DroneConfig.Acceleration * deltaTime, DroneConfig.MaxSpeed)
+			elseif throttle < 0 then
+				session.Speed = math.max(session.Speed + throttle * DroneConfig.Acceleration * deltaTime, -DroneConfig.ReverseSpeed)
 			else
-				local nextPosition = session.Core.Position + displacement
-				session.Model:PivotTo(CFrame.lookAt(nextPosition, nextPosition + session.Orientation.LookVector))
+				-- Releasing both keys brings it to a hover rather than coasting.
+				local decay = DroneConfig.Braking * deltaTime
+				session.Speed = session.Speed > 0 and math.max(0, session.Speed - decay) or math.min(0, session.Speed + decay)
+			end
+
+			local displacement = session.Orientation.LookVector * session.Speed * deltaTime
+			local position, impact = sweep(session, displacement, flightParams(session))
+			-- `PivotTo` rather than assigning `Core.CFrame`: the rotors are separate
+			-- anchored parts, so only a pivot move carries them along.
+			session.Model:PivotTo(CFrame.new(position) * session.Orientation)
+			if impact >= DroneConfig.ImpactDetonateSpeed then
+				-- Driven nose-first into something at strike speed.  Pivoting first
+				-- means the blast is centred on the contact point, not last frame's
+				-- position out in the open.
+				destroySession(session, session.Owner, true)
 			end
 		end
 	end)

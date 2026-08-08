@@ -1,12 +1,15 @@
 --!strict
 
 local Debris = game:GetService("Debris")
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 local Workspace = game:GetService("Workspace")
 
 local Protocol = require(ReplicatedStorage.Shared.NetworkProtocol)
+local ViewmodelController = require(script.Parent.ViewmodelController)
 
+local player = Players.LocalPlayer
 local cosmetic = ReplicatedStorage:WaitForChild(Protocol.Folder):WaitForChild(Protocol.Cosmetic) :: RemoteEvent
 local VfxController = {}
 
@@ -72,7 +75,17 @@ local function tracer(payload: any)
 	if typeof(payload) ~= "table" or typeof(payload.Origin) ~= "Vector3" or typeof(payload.End) ~= "Vector3" then
 		return
 	end
-	local length = (payload.End - payload.Origin).Magnitude
+	-- Own shots start at the barrel of the weapon this player can actually see.
+	-- The server's origin is the Tool in the character's hand; drawing from there
+	-- put the streak below and left of the viewmodel muzzle.
+	local origin = payload.Origin
+	if payload.Shooter == player then
+		local muzzle = ViewmodelController.GetMuzzlePosition()
+		if muzzle and (payload.End - muzzle).Magnitude > 0.1 then
+			origin = muzzle
+		end
+	end
+	local length = (payload.End - origin).Magnitude
 	if length < 0.1 then
 		return
 	end
@@ -84,10 +97,10 @@ local function tracer(payload: any)
 	part.Material = Enum.Material.Neon
 	part.Color = typeof(payload.Color) == "Color3" and payload.Color or Color3.fromRGB(255, 190, 90)
 	part.Size = Vector3.new(0.045, 0.045, length)
-	part.CFrame = CFrame.lookAt((payload.Origin + payload.End) / 2, payload.End)
+	part.CFrame = CFrame.lookAt((origin + payload.End) / 2, payload.End)
 	part.Parent = Workspace
 	Debris:AddItem(part, 0.055)
-	projectileModel(payload.ProjectileAssetId, payload.Origin:Lerp(payload.End, 0.55), payload.End - payload.Origin)
+	projectileModel(payload.ProjectileAssetId, origin:Lerp(payload.End, 0.55), payload.End - origin)
 end
 
 local function bulletImpact(payload: any)
