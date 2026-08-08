@@ -21,21 +21,35 @@ function BallisticsService.Init(damageService, networkService, c4Service, mineSe
 	DroneService = droneService
 end
 
-function BallisticsService.FireBullet(player: Player, config, origin: Vector3, requestedDirection: Vector3, shotIndex: number)
+function BallisticsService.FireBullet(
+	player: Player,
+	config,
+	origin: Vector3,
+	requestedDirection: Vector3,
+	shotIndex: number,
+	aiming: boolean?,
+	visualOrigin: Vector3?
+)
 	local character = player.Character
 	if not character then
 		return
 	end
-	local spread = config.BaseSpread
+	-- A planted shot is exact.  `BaseSpread` used to apply unconditionally, so no
+	-- round ever passed through the middle of the reticle even when standing still
+	-- and holding a sight picture — the aim solver would put it on the dot and the
+	-- cone would then nudge it off again.  Spread is now the price of *moving*.
+	local spread = 0
 	local humanoid = character:FindFirstChildOfClass("Humanoid")
 	if humanoid then
 		if humanoid.FloorMaterial == Enum.Material.Air then
-			spread += config.JumpingSpread
+			spread = config.BaseSpread + config.JumpingSpread
 		elseif humanoid.MoveDirection.Magnitude > 0.15 then
-			spread += config.MovingSpread
+			spread = config.BaseSpread + config.MovingSpread * (aiming and 0.5 or 1)
 		end
 	end
-	local direction = MathUtil.ApplyConeSpread(requestedDirection, spread, player.UserId * 1009 + shotIndex)
+	local direction = spread > 0
+		and MathUtil.ApplyConeSpread(requestedDirection, spread, player.UserId * 1009 + shotIndex)
+		or requestedDirection.Unit
 	local rayParams = RaycastParams.new()
 	rayParams.FilterType = Enum.RaycastFilterType.Exclude
 	rayParams.FilterDescendantsInstances = { character }
@@ -60,11 +74,11 @@ function BallisticsService.FireBullet(player: Player, config, origin: Vector3, r
 		velocity += config.Gravity * step
 	end
 
-	-- `Shooter` lets the firing client redraw the tracer from its own viewmodel
-	-- barrel.  The authoritative origin is the Tool in the character's hand, which
-	-- sits somewhere else entirely on the shooter's screen.
+	-- Two origins on purpose.  `Origin` is the gun in this player's hands as
+	-- everyone else sees it; `Shooter` tells the firing client to redraw from its
+	-- own viewmodel barrel instead, which is where it sees the weapon.
 	NetworkService.FireAll("Tracer", {
-		Origin = origin,
+		Origin = visualOrigin or origin,
 		End = position,
 		Color = config.Category == "Sniper" and Color3.fromRGB(248, 215, 111) or Color3.fromRGB(255, 174, 80),
 		ProjectileAssetId = config.ProjectileAssetId,

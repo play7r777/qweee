@@ -8,6 +8,7 @@ local Workspace = game:GetService("Workspace")
 local Protocol = require(ReplicatedStorage.Shared.NetworkProtocol)
 local Weapons = require(ReplicatedStorage.Shared.Config.Weapons)
 
+local ClientState = require(script.Parent.Parent.ClientState)
 local RecoilController = require(script.Parent.RecoilController)
 
 local player = Players.LocalPlayer
@@ -20,6 +21,10 @@ local equipped: Tool? = nil
 local firing = false
 local aiming = false
 local crouching = false
+local sprinting = false
+local leanLeft = false
+local leanRight = false
+local sentLean = 0
 local shotNumber = 0
 local shotId = 0
 local normalFov = 70
@@ -36,15 +41,6 @@ local function equippedConfig()
 	return typeof(id) == "string" and Weapons.Get(id) or nil
 end
 
-local function muzzlePosition(tool: Tool, fallback: Vector3): Vector3
-	local handle = tool:FindFirstChild("Handle")
-	local muzzle = handle and handle:FindFirstChild("Muzzle")
-	if muzzle and muzzle:IsA("Attachment") then
-		return muzzle.WorldPosition
-	end
-	return fallback
-end
-
 local function requestReload()
 	local config = equippedConfig()
 	if not config or not equipped then return end
@@ -53,23 +49,24 @@ local function requestReload()
 	request:FireServer(Protocol.WeaponReload, { WeaponId = config.Id })
 end
 
--- Returns false when the shot was not sent, so the caller can stop the burst
--- instead of spinning at the fire rate against an empty magazine.
-local function requestShot(): boolean
+-- "fired" — a round went out.  "wait" — cannot fire *yet* (reloading, or the
+-- rate gate has not opened); the caller should keep the trigger held and try
+-- again.  "stop" — nothing to shoot with at all, end the burst.
+local function requestShot(): string
 	local config = equippedConfig()
 	local camera = Workspace.CurrentCamera
-	if not equipped or not config or not camera then return false end
-	if player:GetAttribute("CombatState") == "ControllingDrone" then return false end
-	if equipped:GetAttribute("Reloading") == true then return false end
+	if not equipped or not config or not camera then return "stop" end
+	if player:GetAttribute("CombatState") == "ControllingDrone" then return "stop" end
+	if equipped:GetAttribute("Reloading") == true then return "wait" end
 	if (equipped:GetAttribute("Ammo") or 0) <= 0 then
 		requestReload()
-		return false
+		return "wait"
 	end
 	-- Client-side rate gate: the server enforces the same interval, and matching
 	-- it here keeps spam from ever reaching a rejection.
 	local now = os.clock()
 	if now - lastLocalShotAt < config.FireInterval * 0.98 then
-		return false
+		return "wait"
 	end
 	lastLocalShotAt = now
 
@@ -85,12 +82,14 @@ local function requestShot(): boolean
 	request:FireServer(Protocol.WeaponFire, {
 		WeaponId = config.Id,
 		ShotId = shotId,
-		Origin = muzzlePosition(equipped, camera.CFrame.Position),
+		-- The server rebuilds the muzzle from the camera and this flag, so the
+		-- origin cannot be pushed around by the hand animation.
+		Aiming = aiming,
 		Direction = camera.CFrame.LookVector,
 		CameraPosition = camera.CFrame.Position,
 		Timestamp = Workspace:GetServerTimeNow(),
 	})
-	return true
+	return "fired"
 end
 
 local function startFiring()
@@ -99,19 +98,32 @@ local function startFiring()
 	local config = equippedConfig()
 	if not config then return end
 	firing = true
+	ClientState.Firing = true
 	shotNumber = 0
 	task.spawn(function()
 		while firing and equipped do
-			if not requestShot() then break end
-			if not config.Automatic then break end
-			task.wait(config.FireInterval)
+			local result = requestShot()
+			if result == "stop" or equippedConfig() ~= config then
+				break
+			elseif result == "fired" then
+				if not config.Automatic then break end
+				task.wait(config.FireInterval)
+			else
+				-- Reloading, or the rate gate has not opened yet.  Polling instead
+				-- of ending the burst is what lets a trigger held from the first
+				-- round keep firing on the second magazine and every one after,
+				-- with no need to release and press again.
+				task.wait(0.05)
+			end
 		end
 		firing = false
+		ClientState.Firing = false
 	end)
 end
 
 local function stopFiring()
 	firing = false
+	ClientState.Firing = false
 end
 
 local function setCrouched(nextCrouching: boolean)
@@ -120,7 +132,33 @@ local function setCrouched(nextCrouching: boolean)
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 	if not humanoid then return end
 	crouching = nextCrouching
+	ClientState.Crouching = crouching
+	if crouching then
+		sprinting = false
+		ClientState.SprintHeld = false
+	end
 	request:FireServer(Protocol.WeaponCrouch, { Crouching = crouching })
+end
+
+local function setSprinting(nextSprinting: boolean)
+	if sprinting == nextSprinting then return end
+	sprinting = nextSprinting
+	ClientState.SprintHeld = sprinting
+	if sprinting and crouching then
+		-- Sprinting stands you up rather than being ignored.
+		crouching = false
+		ClientState.Crouching = false
+	end
+	request:FireServer(Protocol.WeaponSprint, { Sprinting = sprinting })
+end
+
+-- Lean is held, not toggled, so the peek collapses the moment the key is let go.
+local function refreshLean()
+	local lean = (leanRight and 1 or 0) - (leanLeft and 1 or 0)
+	if lean == sentLean then return end
+	sentLean = lean
+	ClientState.Lean = lean
+	request:FireServer(Protocol.WeaponLean, { Lean = lean })
 end
 
 local function bindTool(tool: Tool)
@@ -147,6 +185,14 @@ end
 
 local function bindCharacter(character: Model)
 	crouching = false
+	sprinting = false
+	leanLeft = false
+	leanRight = false
+	sentLean = 0
+	ClientState.Crouching = false
+	ClientState.SprintHeld = false
+	ClientState.Sprinting = false
+	ClientState.Lean = 0
 	character.ChildAdded:Connect(function(child)
 		if child:IsA("Tool") then bindTool(child) end
 	end)
@@ -188,12 +234,21 @@ function WeaponController.Start()
 			startFiring()
 		elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
 			aiming = true
+			ClientState.Aiming = true
 			local camera = Workspace.CurrentCamera
 			if camera then normalFov = camera.FieldOfView; camera.FieldOfView = 56 end
 		elseif input.KeyCode == Enum.KeyCode.R then
 			requestReload()
 		elseif input.KeyCode == Enum.KeyCode.C then
 			setCrouched(not crouching)
+		elseif input.KeyCode == Enum.KeyCode.LeftShift then
+			setSprinting(true)
+		elseif input.KeyCode == Enum.KeyCode.Q then
+			leanLeft = true
+			refreshLean()
+		elseif input.KeyCode == Enum.KeyCode.E then
+			leanRight = true
+			refreshLean()
 		elseif input.KeyCode == Enum.KeyCode.G then
 			local camera = Workspace.CurrentCamera
 			if camera then request:FireServer(Protocol.C4Place, { Direction = camera.CFrame.LookVector }) end
@@ -209,9 +264,27 @@ function WeaponController.Start()
 			stopFiring()
 		elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
 			aiming = false
+			ClientState.Aiming = false
 			local camera = Workspace.CurrentCamera
 			if camera then camera.FieldOfView = normalFov end
+		elseif input.KeyCode == Enum.KeyCode.LeftShift then
+			setSprinting(false)
+		elseif input.KeyCode == Enum.KeyCode.Q then
+			leanLeft = false
+			refreshLean()
+		elseif input.KeyCode == Enum.KeyCode.E then
+			leanRight = false
+			refreshLean()
 		end
+	end)
+	-- Alt-tabbing away leaves held keys stuck down otherwise, and a lean or a
+	-- sprint that never ends is far more confusing than one that resets.
+	UserInputService.WindowFocusReleased:Connect(function()
+		stopFiring()
+		setSprinting(false)
+		leanLeft = false
+		leanRight = false
+		refreshLean()
 	end)
 end
 

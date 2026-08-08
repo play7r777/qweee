@@ -2,16 +2,43 @@
 
 -- The held weapon is rendered as a camera-space model.  It therefore remains
 -- still while the character runs, while the real server-owned Tool stays in
--- the right hand for other players and for authoritative muzzle positions.
+-- the right hand for other players.
+--
+-- Placement is anchored by the *muzzle*, not the grip.  `ViewmodelConfig` names
+-- where the barrel tip should sit in camera space, and the server derives the
+-- bullet's origin from that same number, so the two can never disagree.  The
+-- previous version pinned an arbitrary part of the model to a hand-tuned offset
+-- and flipped it 180°, which for the fallback builds pointed the barrel
+-- backwards and left the gun floating far away and high.
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
+
+local ViewmodelConfig = require(ReplicatedStorage.Shared.Config.ViewmodelConfig)
+local ClientState = require(script.Parent.Parent.ClientState)
 
 local player = Players.LocalPlayer
 local ViewmodelController = {}
 local sourceTool: Tool? = nil
 local viewmodel: Model? = nil
+local arms: Model? = nil
+-- Handle→pivot rotation of the current model.  Rotation only: it is the one part
+-- of the transform that survives scaling untouched.
+local pivotRotation = CFrame.identity
+-- Muzzle position in the scaled model's own pivot space.
+local muzzleLocal = Vector3.zero
+local poseCFrame = CFrame.identity
+local posed = false
+
+local HIP_ANGLES = ViewmodelConfig.HipAngles
+local AIM_ANGLES = ViewmodelConfig.AimAngles
+local SPRINT_ANGLES = ViewmodelConfig.SprintAngles
+
+local function angles(degrees: Vector3): CFrame
+	return CFrame.Angles(math.rad(degrees.X), math.rad(degrees.Y), math.rad(degrees.Z))
+end
 
 local function setSourceVisibility(tool: Tool, hidden: boolean)
 	for _, descendant in ipairs(tool:GetDescendants()) do
@@ -30,6 +57,7 @@ local function destroyViewmodel()
 		setSourceVisibility(sourceTool, false)
 	end
 	sourceTool = nil
+	posed = false
 end
 
 local function firstBasePart(root: Instance): BasePart?
@@ -39,6 +67,60 @@ local function firstBasePart(root: Instance): BasePart?
 		end
 	end
 	return nil
+end
+
+local function limb(parent: Model, name: string, thickness: number, color: Color3): BasePart
+	local part = Instance.new("Part")
+	part.Name = name
+	part.Shape = Enum.PartType.Cylinder
+	part.Size = Vector3.new(1, thickness, thickness)
+	part.Color = color
+	part.Material = Enum.Material.SmoothPlastic
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanTouch = false
+	part.CanQuery = false
+	part.CastShadow = false
+	part.TopSurface = Enum.SurfaceType.Smooth
+	part.BottomSurface = Enum.SurfaceType.Smooth
+	part.Parent = parent
+	return part
+end
+
+-- Two forearms reaching in from off-screen.  They are separate from the weapon
+-- model on purpose: an imported mesh has no rig, so hands are placed from the
+-- muzzle frame instead of from bones that may not exist.
+local function createArms(): Model
+	local model = Instance.new("Model")
+	model.Name = "ViewmodelArms"
+	limb(model, "RightForearm", ViewmodelConfig.ArmThickness, ViewmodelConfig.SleeveColor)
+	limb(model, "LeftForearm", ViewmodelConfig.ArmThickness, ViewmodelConfig.SleeveColor)
+	limb(model, "RightHand", ViewmodelConfig.ArmThickness * 0.94, ViewmodelConfig.ArmColor)
+	limb(model, "LeftHand", ViewmodelConfig.ArmThickness * 0.94, ViewmodelConfig.ArmColor)
+	model.Parent = Workspace.CurrentCamera
+	return model
+end
+
+local function placeLimb(model: Model, forearm: string, hand: string, shoulder: Vector3, grip: Vector3, cameraCF: CFrame)
+	local from = cameraCF * shoulder
+	local direction = grip - from
+	local length = direction.Magnitude
+	if length < 0.05 then
+		return
+	end
+	local aim = CFrame.lookAt(from + direction * 0.5, grip)
+	local forearmPart = model:FindFirstChild(forearm)
+	if forearmPart and forearmPart:IsA("BasePart") then
+		-- Cylinders extend along X, so the look frame is rolled a quarter turn.
+		forearmPart.Size = Vector3.new(length, ViewmodelConfig.ArmThickness, ViewmodelConfig.ArmThickness)
+		forearmPart.CFrame = aim * CFrame.Angles(0, math.rad(90), 0)
+	end
+	local handPart = model:FindFirstChild(hand)
+	if handPart and handPart:IsA("BasePart") then
+		local thickness = ViewmodelConfig.ArmThickness * 0.94
+		handPart.Size = Vector3.new(0.42, thickness, thickness)
+		handPart.CFrame = CFrame.lookAt(grip, grip + direction.Unit) * CFrame.Angles(0, math.rad(90), 0)
+	end
 end
 
 local function createViewmodel(tool: Tool)
@@ -56,6 +138,7 @@ local function createViewmodel(tool: Tool)
 			descendant.CanCollide = false
 			descendant.CanTouch = false
 			descendant.CanQuery = false
+			descendant.CastShadow = false
 			descendant.LocalTransparencyModifier = 0
 		end
 	end
@@ -65,15 +148,29 @@ local function createViewmodel(tool: Tool)
 		return
 	end
 	copy.PrimaryPart = root
+
+	local handleToPivot = copy:GetAttribute("HandleToPivot")
+	pivotRotation = typeof(handleToPivot) == "CFrame" and (handleToPivot :: CFrame).Rotation or CFrame.identity
+
+	-- Normalise how much gun fills the screen.  Without this an imported mesh or
+	-- a long fallback rifle reaches most of the way across the view.
+	local viewLength = copy:GetAttribute("ViewLength")
+	if typeof(viewLength) == "number" and viewLength > 0.05 then
+		copy:ScaleTo(math.clamp(ViewmodelConfig.TargetLength / viewLength, ViewmodelConfig.MinScale, ViewmodelConfig.MaxScale))
+	end
+
+	-- Read the muzzle *after* scaling: `ScaleTo` moves attachments too.
+	local muzzle = root:FindFirstChild("Muzzle")
+	muzzleLocal = muzzle and muzzle:IsA("Attachment") and muzzle.Position or Vector3.zero
+
 	copy.Parent = Workspace.CurrentCamera
 	sourceTool = tool
 	viewmodel = copy
 	setSourceVisibility(tool, true)
 end
 
--- The barrel tip of the *rendered* weapon.  The server's tracer origin is the
--- Tool in the character's hand, which on the shooter's own screen is nowhere
--- near where they see the gun, so local effects re-anchor to this instead.
+-- The barrel tip of the *rendered* weapon.  Local muzzle flashes and tracers
+-- re-anchor here so they leave the gun the shooter can actually see.
 function ViewmodelController.GetMuzzlePosition(): Vector3?
 	local model = viewmodel
 	if not model or not model.Parent then
@@ -115,6 +212,15 @@ local function bindCharacter(character: Model)
 	end
 end
 
+local function desiredPose(): CFrame
+	if ClientState.Aiming then
+		return ViewmodelConfig.Aim * angles(AIM_ANGLES)
+	elseif ClientState.Sprinting then
+		return ViewmodelConfig.Sprint * angles(SPRINT_ANGLES)
+	end
+	return ViewmodelConfig.Hip * angles(HIP_ANGLES)
+end
+
 function ViewmodelController.Start()
 	player.CharacterAdded:Connect(function(character)
 		destroyViewmodel()
@@ -128,19 +234,56 @@ function ViewmodelController.Start()
 			bindTool(child)
 		end
 	end)
-	RunService:BindToRenderStep("FrontlineStaticWeapon", Enum.RenderPriority.Camera.Value + 2, function()
+	RunService:BindToRenderStep("FrontlineStaticWeapon", Enum.RenderPriority.Camera.Value + 3, function(deltaTime)
 		local camera = Workspace.CurrentCamera
-		if not camera or not viewmodel then
+		if not camera then
 			return
 		end
-		if player:GetAttribute("CombatState") == "ControllingDrone" then
-			viewmodel.Parent = nil
+		if not arms or arms.Parent ~= camera then
+			if arms then
+				arms:Destroy()
+			end
+			arms = createArms()
+		end
+		local limbs = arms :: Model
+		if not viewmodel or player:GetAttribute("CombatState") == "ControllingDrone" then
+			if viewmodel then
+				viewmodel.Parent = nil
+			end
+			for _, part in ipairs(limbs:GetChildren()) do
+				if part:IsA("BasePart") then
+					part.Transparency = 1
+				end
+			end
+			posed = false
 			return
 		end
-		if viewmodel.Parent ~= camera then
-			viewmodel.Parent = camera
+		local model = viewmodel :: Model
+		if model.Parent ~= camera then
+			model.Parent = camera
 		end
-		viewmodel:PivotTo(camera.CFrame * CFrame.new(0.86, -0.74, -1.62) * CFrame.Angles(0, math.rad(180), 0))
+
+		local target = desiredPose()
+		if posed then
+			poseCFrame = poseCFrame:Lerp(target, math.min(1, deltaTime * ViewmodelConfig.PoseSmoothing))
+		else
+			poseCFrame = target
+			posed = true
+		end
+
+		-- `muzzleFrame` is where the barrel tip must end up; the model is then
+		-- placed so its own muzzle attachment lands exactly there.
+		local muzzleFrame = camera.CFrame * poseCFrame
+		local rotation = camera.CFrame.Rotation * poseCFrame.Rotation * pivotRotation
+		model:PivotTo(CFrame.new(muzzleFrame.Position) * rotation * CFrame.new(-muzzleLocal))
+
+		for _, part in ipairs(limbs:GetChildren()) do
+			if part:IsA("BasePart") then
+				part.Transparency = 0
+			end
+		end
+		placeLimb(limbs, "RightForearm", "RightHand", ViewmodelConfig.RightShoulder, (muzzleFrame * ViewmodelConfig.GripOffset), camera.CFrame)
+		placeLimb(limbs, "LeftForearm", "LeftHand", ViewmodelConfig.LeftShoulder, (muzzleFrame * ViewmodelConfig.SupportOffset), camera.CFrame)
 	end)
 end
 

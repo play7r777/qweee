@@ -69,28 +69,31 @@ local function fallbackVisual(tool: Tool, handle: BasePart, config): Model
 	local metal = Color3.fromRGB(54, 63, 55)
 	local camo = Color3.fromRGB(67, 83, 51)
 	local rubber = Color3.fromRGB(28, 31, 27)
-	local root = component(visual, handle, "BodyCore", Vector3.new(0.42, 0.44, 1.55), CFrame.new(0, 0.02, -0.42), metal, Enum.Material.Metal)
+	-- Proportions are deliberately close to real-world scale against a ~5-stud
+	-- Roblox character.  The first pass built a rifle over six studs long, which
+	-- dwarfed the body in third person and filled the whole screen in first.
+	local root = component(visual, handle, "BodyCore", Vector3.new(0.42, 0.44, 1.25), CFrame.new(0, 0.02, -0.34), metal, Enum.Material.Metal)
 	visual.PrimaryPart = root
 
 	if config.Category == "Pistol" then
-		component(visual, handle, "Slide", Vector3.new(0.36, 0.24, 1.22), CFrame.new(0, 0.23, -0.66), metal, Enum.Material.Metal)
+		component(visual, handle, "Slide", Vector3.new(0.36, 0.24, 0.92), CFrame.new(0, 0.23, -0.52), metal, Enum.Material.Metal)
 		component(visual, handle, "Grip", Vector3.new(0.32, 0.74, 0.42), CFrame.new(0, -0.40, 0.18) * CFrame.Angles(math.rad(-14), 0, 0), rubber, Enum.Material.SmoothPlastic)
 	elseif config.Category == "Rocket" then
-		component(visual, handle, "LauncherTube", Vector3.new(0.52, 0.52, 3.82), CFrame.new(0, 0.03, -1.62), camo, Enum.Material.Metal, Enum.PartType.Cylinder)
-		component(visual, handle, "RearPad", Vector3.new(0.70, 0.70, 0.40), CFrame.new(0, 0.03, 0.45), rubber, Enum.Material.SmoothPlastic)
-		component(visual, handle, "FrontSight", Vector3.new(0.18, 0.34, 0.22), CFrame.new(0, 0.38, -2.70), metal, Enum.Material.Metal)
+		component(visual, handle, "LauncherTube", Vector3.new(0.52, 0.52, 2.95), CFrame.new(0, 0.03, -1.28), camo, Enum.Material.Metal, Enum.PartType.Cylinder)
+		component(visual, handle, "RearPad", Vector3.new(0.70, 0.70, 0.40), CFrame.new(0, 0.03, 0.40), rubber, Enum.Material.SmoothPlastic)
+		component(visual, handle, "FrontSight", Vector3.new(0.18, 0.34, 0.22), CFrame.new(0, 0.38, -2.20), metal, Enum.Material.Metal)
 	else
-		local barrelLength = config.Category == "Sniper" and 4.8 or (config.Category == "LMG" and 4.0 or 3.25)
-		component(visual, handle, "Receiver", Vector3.new(0.50, 0.45, 1.66), CFrame.new(0, 0.04, -0.50), metal, Enum.Material.Metal)
-		component(visual, handle, "Stock", Vector3.new(0.44, 0.45, 1.38), CFrame.new(0, -0.04, 0.90), camo, Enum.Material.SmoothPlastic)
-		component(visual, handle, "Barrel", Vector3.new(0.18, 0.18, barrelLength), CFrame.new(0, 0.08, -1.30 - barrelLength / 2), metal, Enum.Material.Metal, Enum.PartType.Cylinder)
-		component(visual, handle, "Grip", Vector3.new(0.34, 0.74, 0.42), CFrame.new(0, -0.42, 0.08) * CFrame.Angles(math.rad(-13), 0, 0), rubber, Enum.Material.SmoothPlastic)
+		local barrelLength = config.Category == "Sniper" and 2.55 or (config.Category == "LMG" and 2.05 or 1.60)
+		component(visual, handle, "Receiver", Vector3.new(0.50, 0.45, 1.36), CFrame.new(0, 0.04, -0.44), metal, Enum.Material.Metal)
+		component(visual, handle, "Stock", Vector3.new(0.44, 0.45, 1.02), CFrame.new(0, -0.04, 0.72), camo, Enum.Material.SmoothPlastic)
+		component(visual, handle, "Barrel", Vector3.new(0.18, 0.18, barrelLength), CFrame.new(0, 0.08, -1.05 - barrelLength / 2), metal, Enum.Material.Metal, Enum.PartType.Cylinder)
+		component(visual, handle, "Grip", Vector3.new(0.34, 0.74, 0.42), CFrame.new(0, -0.42, 0.06) * CFrame.Angles(math.rad(-13), 0, 0), rubber, Enum.Material.SmoothPlastic)
 		if config.Category == "Sniper" then
-			component(visual, handle, "Scope", Vector3.new(0.28, 0.28, 1.16), CFrame.new(0, 0.34, -0.58), Color3.fromRGB(32, 37, 32), Enum.Material.Metal, Enum.PartType.Cylinder)
+			component(visual, handle, "Scope", Vector3.new(0.28, 0.28, 1.16), CFrame.new(0, 0.34, -0.48), Color3.fromRGB(32, 37, 32), Enum.Material.Metal, Enum.PartType.Cylinder)
 		elseif config.Category == "LMG" then
-			component(visual, handle, "Drum", Vector3.new(0.66, 0.66, 0.44), CFrame.new(0, -0.42, -0.18), metal, Enum.Material.Metal, Enum.PartType.Cylinder)
+			component(visual, handle, "Drum", Vector3.new(0.66, 0.66, 0.44), CFrame.new(0, -0.42, -0.14), metal, Enum.Material.Metal, Enum.PartType.Cylinder)
 		else
-			component(visual, handle, "Magazine", Vector3.new(0.38, 0.86, 0.48), CFrame.new(0, -0.40, -0.12) * CFrame.Angles(math.rad(-11), 0, 0), rubber, Enum.Material.SmoothPlastic)
+			component(visual, handle, "Magazine", Vector3.new(0.38, 0.86, 0.48), CFrame.new(0, -0.40, -0.10) * CFrame.Angles(math.rad(-11), 0, 0), rubber, Enum.Material.SmoothPlastic)
 		end
 	end
 	return visual
@@ -217,6 +220,16 @@ local function attachMuzzle(visual: Model, handle: BasePart, config): Vector3
 			mirrored.Parent = root
 		end
 		;(mirrored :: Attachment).WorldPosition = handle.CFrame * position
+		-- The clone's PrimaryPart carries an arbitrary orientation — for Studio
+		-- imports it is whichever mesh happened to come first — so the viewmodel
+		-- cannot assume the barrel points anywhere in particular.  Publishing the
+		-- Handle→pivot transform lets the client rebuild the Handle frame, where
+		-- the bore is always along -Z and up is always +Y.
+		visual:SetAttribute("HandleToPivot", handle.CFrame:Inverse() * root.CFrame)
+	end
+	-- Muzzle-to-stock length, used to normalise how much gun fills the screen.
+	if minimum and maximum then
+		visual:SetAttribute("ViewLength", maximum.Z - minimum.Z)
 	end
 	return position
 end

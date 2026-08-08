@@ -90,13 +90,14 @@ function DroneController.Start()
 		if processed then
 			return
 		end
-		if input.KeyCode == Enum.KeyCode.Q then
+		-- F launches and parks; Q and E are the lean keys now.
+		if input.KeyCode == Enum.KeyCode.F then
 			if controlling then
 				request:FireServer(Protocol.DroneExit, {})
 			else
 				request:FireServer(Protocol.DroneLaunch, {})
 			end
-		elseif input.KeyCode == Enum.KeyCode.F then
+		elseif input.KeyCode == Enum.KeyCode.X then
 			-- Works while flying and after parking, so a drone resting on the
 			-- ground is never stranded.
 			request:FireServer(Protocol.DroneDetonate, {})

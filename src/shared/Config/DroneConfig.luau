@@ -26,4 +26,8 @@ return table.freeze({
 	ExplosionDamage = 130,
 	ExplosionRadius = 14,
 	Lifetime = 180,
+	-- How long after losing a drone before another can be launched.  Losing one
+	-- used to cost the charge for the rest of the life, so a single early mistake
+	-- meant no drone at all until the next respawn.
+	RestockDelay = 5,
 })

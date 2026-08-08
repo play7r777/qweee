@@ -7,6 +7,8 @@ local Workspace = game:GetService("Workspace")
 
 local AssetLibrary = require(ReplicatedStorage.Shared.AssetLibrary)
 local MapConfig = require(ReplicatedStorage.Shared.Config.MapConfig)
+local ForestBuilder = require(script.Parent.ForestBuilder)
+local TrenchBuilder = require(script.Parent.TrenchBuilder)
 
 local ArenaService = {}
 
@@ -127,32 +129,14 @@ local function buildFences(map: Instance)
 		fence(map, Vector3.new(236, 0, coordinate), 90)
 		fence(map, Vector3.new(-236, 0, coordinate), 90)
 	end
-	for coordinate = -72, 72, 13 do
-		fence(map, Vector3.new(coordinate, 0, 82), 0)
-		fence(map, Vector3.new(coordinate, 0, -82), 0)
-	end
+	-- The interior fences that used to run at z = ±82 are gone: they sat right on
+	-- the lip of the front-line trench, so you could not climb out without
+	-- vaulting a fence first.
 end
 
 local function buildForest(map: Instance)
-	-- A deterministic scatter keeps the forest identical in every server while
-	-- leaving a clear combat valley in the centre.
-	local placed = 0
-	for index = 1, 210 do
-		local x = ((index * 83) % 640) - 320
-		local z = ((index * 137) % 640) - 320
-		if math.abs(x) > 92 or math.abs(z) > 96 then
-			local scale = 0.72 + ((index * 17) % 43) / 100
-			placeAsset(map, {
-				Id = "forest_pine_01",
-				Position = Vector3.new(x, 0, z),
-				Yaw = (index * 47) % 360,
-				Scale = scale,
-				Tags = { "Decorative", "Forest" },
-			})
-			placed += 1
-		end
-	end
-	map:SetAttribute("ForestTreeCount", placed)
+	ForestBuilder.Build(map, 260, 340)
+	ForestBuilder.Undergrowth(map, 150, 320)
 end
 
 local function buildWorldBounds(map: Instance)
@@ -184,9 +168,12 @@ function ArenaService.Build()
 	map.Parent = Workspace
 	map:SetAttribute("MapId", MapConfig.MapId)
 
-	part(map, "Battlefield", Vector3.new(0, -8, 0), MapConfig.Bounds, Color3.fromRGB(73, 68, 53), Enum.Material.Ground, { "CombatZone" })
-	part(map, "NorthSouthRoad", Vector3.new(0, 0.05, 0), Vector3.new(34, 0.25, 700), Color3.fromRGB(58, 58, 54), Enum.Material.Asphalt, { "CombatZone" })
-	part(map, "EastWestRoad", Vector3.new(0, 0.05, 0), Vector3.new(700, 0.25, 32), Color3.fromRGB(58, 58, 54), Enum.Material.Asphalt, { "CombatZone" })
+	-- Ground and trenches are one operation: the trenches are holes cut in the
+	-- ground slab, so the walls you stand against are the earth itself.  The two
+	-- asphalt roads that used to cross the map are gone with it — a forest with a
+	-- dual carriageway through it was the single biggest reason the place read as
+	-- a car park.
+	TrenchBuilder.Build(map, MapConfig.Bounds.X, MapConfig.Bounds.Z)
 	-- Zone volumes are 640x48x250 invisible boxes that overlap each other across
 	-- the middle of the map.  `CanCollide = false` keeps players out of them but
 	-- does nothing for raycasts, so every bullet stopped dead on the first zone
@@ -213,10 +200,17 @@ function ArenaService.Build()
 	for _, placement in ipairs(MapConfig.Placements) do
 		placeAsset(map, placement)
 	end
+	-- Staggered cover down the middle, skipping anything that would straddle a
+	-- trench lip and block the way in.
 	for index = -10, 10 do
 		local z = index * 28
-		part(map, "CoverA_" .. tostring(index), Vector3.new(-31, 1.2, z + 10), Vector3.new(8, 2.4, 1.25), Color3.fromRGB(117, 112, 98), Enum.Material.Concrete, { "Cover" })
-		part(map, "CoverB_" .. tostring(index), Vector3.new(31, 1.2, z - 10), Vector3.new(8, 2.4, 1.25), Color3.fromRGB(117, 112, 98), Enum.Material.Concrete, { "Cover" })
+		for _, data in ipairs({ { "CoverA", -31, z + 10 }, { "CoverB", 31, z - 10 } }) do
+			local x = data[2] :: number
+			local at = data[3] :: number
+			if not TrenchBuilder.IsInTrench(x, at, 5) then
+				part(map, data[1] .. "_" .. tostring(index), Vector3.new(x, 1.2, at), Vector3.new(8, 2.4, 1.25), Color3.fromRGB(117, 112, 98), Enum.Material.Concrete, { "Cover" })
+			end
+		end
 	end
 	for _, x in ipairs({ -160, 160 }) do
 		part(map, "SpawnBunker_" .. tostring(x), Vector3.new(x, 4, 304), Vector3.new(42, 8, 5), Color3.fromRGB(92, 100, 89), Enum.Material.Concrete, { "Cover" })

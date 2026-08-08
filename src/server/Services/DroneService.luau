@@ -1,6 +1,7 @@
 --!strict
 
 local CollectionService = game:GetService("CollectionService")
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
@@ -65,6 +66,22 @@ local function stopControlling(session: Session, parked: boolean)
 	NetworkService.FireClient(session.Owner, "Drone.Ended", { Parked = parked })
 end
 
+-- Hands the pilot a fresh drone `RestockDelay` seconds after losing one.  The
+-- token guards against a stale timer from a previous life topping the player up
+-- twice, and against restocking someone who has already launched again.
+local restockToken: { [Player]: number } = {}
+
+local function scheduleRestock(player: Player)
+	local token = (restockToken[player] or 0) + 1
+	restockToken[player] = token
+	task.delay(DroneConfig.RestockDelay, function()
+		if restockToken[player] ~= token or not player.Parent or sessions[player] then
+			return
+		end
+		player:SetAttribute("DroneCharges", 1)
+	end)
+end
+
 local function destroySession(session: Session, attacker: Player?, explode: boolean)
 	if sessions[session.Owner] ~= session then
 		return
@@ -80,6 +97,7 @@ local function destroySession(session: Session, attacker: Player?, explode: bool
 	if session.Model.Parent then
 		session.Model:Destroy()
 	end
+	scheduleRestock(session.Owner)
 end
 
 local function createDrone(player: Player): Session?
@@ -291,6 +309,19 @@ function DroneService.Init(networkService, securityService, playerStateService, 
 	NetworkService.Bind(Protocol.DroneExit, exitControl)
 	NetworkService.Bind(Protocol.DroneInput, input)
 	NetworkService.Bind(Protocol.DroneDetonate, detonate)
+	-- A player who leaves mid-flight would otherwise leave a hull flying itself
+	-- and three per-player tables holding a reference to them forever.
+	Players.PlayerRemoving:Connect(function(player)
+		local session = sessions[player]
+		if session then
+			sessions[player] = nil
+			if session.Model.Parent then
+				session.Model:Destroy()
+			end
+		end
+		restockToken[player] = nil
+		lastToggleAt[player] = nil
+	end)
 	RunService.Heartbeat:Connect(function(deltaTime)
 		for _, session in pairs(sessions) do
 			if not session.Core.Parent then

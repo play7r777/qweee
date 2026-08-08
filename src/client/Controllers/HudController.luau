@@ -79,6 +79,10 @@ function HudController.Start()
 	local gui = Instance.new("ScreenGui")
 	gui.Name = "FrontlineHud"
 	gui.ResetOnSpawn = false
+	-- Without this the GUI area starts below Roblox's top bar, so screen-centre
+	-- for the crosshair is roughly eighteen pixels lower than where the camera is
+	-- actually pointing.  Shots landed above the reticle by exactly that much.
+	gui.IgnoreGuiInset = true
 	gui.Parent = player:WaitForChild("PlayerGui")
 	ammoLabel = text(gui, "Ammo", UDim2.fromScale(0.73, 0.88), UDim2.fromScale(0.24, 0.08), Enum.TextXAlignment.Right)
 	statusLabel = text(gui, "Status", UDim2.fromScale(0.02, 0.88), UDim2.fromScale(0.35, 0.08), Enum.TextXAlignment.Left)
@@ -101,8 +105,13 @@ function HudController.Start()
 			ammoLabel.Text = ""
 		end
 		local controllingDrone = player:GetAttribute("CombatState") == "ControllingDrone"
-		statusLabel.Text = controllingDrone and "FPV CONTROL  •  W / S THRUST  •  MOUSE LOOK  •  F DETONATE  •  Q PARK"
-			or "G C4  •  H DETONATE  •  M MINE  •  C CROUCH  •  Q FPV"
+		if controllingDrone then
+			statusLabel.Text = "FPV CONTROL  •  W / S THRUST  •  MOUSE LOOK  •  X DETONATE  •  F PARK"
+		else
+			-- The drone hint doubles as its readiness light after one is lost.
+			local drone = (player:GetAttribute("DroneCharges") or 0) > 0 and "F FPV" or "FPV REARMING"
+			statusLabel.Text = "SHIFT SPRINT  •  C CROUCH  •  Q / E LEAN  •  G C4  •  H DETONATE  •  M MINE  •  " .. drone
+		end
 		sight.Visible = not controllingDrone
 	end)
 	cosmetic.OnClientEvent:Connect(function(effect: string, payload: any)

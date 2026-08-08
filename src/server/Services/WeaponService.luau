@@ -7,6 +7,7 @@ local Workspace = game:GetService("Workspace")
 
 local MathUtil = require(ReplicatedStorage.Shared.Util.MathUtil)
 local Protocol = require(ReplicatedStorage.Shared.NetworkProtocol)
+local ViewmodelConfig = require(ReplicatedStorage.Shared.Config.ViewmodelConfig)
 local Weapons = require(ReplicatedStorage.Shared.Config.Weapons)
 local WeaponModelFactory = require(script.Parent.WeaponModelFactory)
 
@@ -130,7 +131,10 @@ local function createTool(weaponId: string, config): Tool
 	return tool
 end
 
-local function muzzleOrigin(tool: Tool, config): Vector3?
+-- The barrel tip of the Tool in the character's hand.  Used only for what other
+-- players see, because the hand is animated: strafing swings it a long way to
+-- the side and it replicates a tick late.
+local function visualMuzzle(tool: Tool, config): Vector3?
 	local handle = tool:FindFirstChild("Handle")
 	if not handle or not handle:IsA("BasePart") then
 		return nil
@@ -140,6 +144,36 @@ local function muzzleOrigin(tool: Tool, config): Vector3?
 		return muzzle.WorldPosition
 	end
 	return (handle.CFrame * CFrame.new(config.MuzzleOffset)).Position
+end
+
+-- Where the round actually leaves the weapon.  Rebuilt from the camera using the
+-- shared viewmodel offset, so it is exactly the barrel tip the shooter sees and
+-- nothing about the strafe animation can move it.  This is the fix for shots
+-- appearing to come from the player's left or right instead of the muzzle.
+local function fireOrigin(eye: Vector3, direction: Vector3, aiming: boolean): Vector3
+	-- `CFrame.lookAt` degenerates when the look direction is vertical; the muzzle
+	-- offset is tiny either way, so falling back to the eye is harmless.
+	if math.abs(direction.Y) > 0.999 then
+		return eye
+	end
+	local pose = aiming and ViewmodelConfig.Aim or ViewmodelConfig.Hip
+	return (CFrame.lookAt(eye, eye + direction, Vector3.yAxis) * pose).Position
+end
+
+-- Muzzle in front of the eye means it can poke through a wall the player is
+-- pressed against.  If the short hop from eye to muzzle is blocked, fire from
+-- the eye instead so nobody shoots through cover.
+local function clearOrigin(character: Model, eye: Vector3, origin: Vector3): Vector3
+	local offset = origin - eye
+	if offset.Magnitude < 0.05 then
+		return eye
+	end
+	local parameters = RaycastParams.new()
+	parameters.FilterType = Enum.RaycastFilterType.Exclude
+	parameters.FilterDescendantsInstances = { character }
+	parameters.IgnoreWater = true
+	local blocked = Workspace:Raycast(eye, offset, parameters)
+	return blocked and eye or origin
 end
 
 local function giveLoadout(player: Player)
@@ -239,11 +273,6 @@ local function handleFire(player: Player, payload: any)
 		reject(player, config.Id, payload.ShotId)
 		return
 	end
-	local origin = muzzleOrigin(tool, config)
-	if not origin then
-		reject(player, config.Id, payload.ShotId)
-		return
-	end
 	local state = stateFor(player, config.Id, config)
 	local now = os.clock()
 	-- 0.8 leaves room for network jitter.  At 0.88 a burst that arrived a few
@@ -254,8 +283,8 @@ local function handleFire(player: Player, payload: any)
 	end
 
 	-- The eye is the ray origin for aim resolution.  The client's camera is
-	-- trusted only while it sits on the head; otherwise the head itself is used
-	-- so a moving player never loses a shot to replication lag.
+	-- trusted only while it sits near the head; the tolerance also covers the
+	-- lateral shift of a lean, so peeking really does move the shot with it.
 	local head = character:FindFirstChild("Head") or character:FindFirstChild("HumanoidRootPart")
 	if not head or not head:IsA("BasePart") then
 		reject(player, config.Id, payload.ShotId)
@@ -265,6 +294,9 @@ local function handleFire(player: Player, payload: any)
 	if MathUtil.IsFiniteVector3(payload.CameraPosition) and (payload.CameraPosition - eye).Magnitude <= 8 then
 		eye = payload.CameraPosition
 	end
+	local origin = clearOrigin(character, eye, fireOrigin(eye, direction, payload.Aiming == true))
+	-- Other players see the streak leave the gun in this player's hands.
+	local visual = visualMuzzle(tool, config) or origin
 
 	state.LastShotAt = now
 	state.ShotIndex += 1
@@ -282,12 +314,12 @@ local function handleFire(player: Player, payload: any)
 	if typeof(payload.ShotId) == "number" then
 		NetworkService.FireClient(player, "Weapon.Confirmed", { WeaponId = config.Id, ShotId = payload.ShotId })
 	end
-	NetworkService.FireAll("Sound", { Cue = config.SoundCue, Position = origin })
+	NetworkService.FireAll("Sound", { Cue = config.SoundCue, Position = visual })
 	local fireDirection = solveFireDirection(character, config, eye, direction, origin)
 	if config.Projectile then
 		ProjectileService.Launch(player, config, origin, fireDirection)
 	else
-		BallisticsService.FireBullet(player, config, origin, fireDirection, state.ShotIndex)
+		BallisticsService.FireBullet(player, config, origin, fireDirection, state.ShotIndex, payload.Aiming == true, visual)
 	end
 end
 
@@ -337,12 +369,16 @@ local function handleReload(player: Player, payload: any)
 end
 
 -- Crouching is server-owned so the reduced speed and lowered hitbox are the
--- same for the shooter and for everyone shooting at them.
+-- same for the shooter and for everyone shooting at them.  Sprint and lean ride
+-- the same rails for the same reason.
 local STANDING_SPEED = 16
 local CROUCH_SPEED = 7.5
+local SPRINT_SPEED = 25
 local CROUCH_HIP_DROP = 1.35
 
-local function applyCrouch(player: Player, crouching: boolean)
+-- One place decides the walk speed, so sprinting out of a crouch and crouching
+-- out of a sprint can never leave the two states fighting over it.
+local function applyStance(player: Player)
 	local character = player.Character
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 	if not humanoid then
@@ -352,8 +388,9 @@ local function applyCrouch(player: Player, crouching: boolean)
 	if PlayerStateService.GetCombatState(player) ~= "Normal" then
 		return
 	end
-	player:SetAttribute("Crouching", crouching)
-	humanoid.WalkSpeed = crouching and CROUCH_SPEED or STANDING_SPEED
+	local crouching = player:GetAttribute("Crouching") == true
+	local sprinting = player:GetAttribute("Sprinting") == true and not crouching
+	humanoid.WalkSpeed = crouching and CROUCH_SPEED or (sprinting and SPRINT_SPEED or STANDING_SPEED)
 	humanoid.JumpPower = crouching and 0 or 50
 	humanoid.HipHeight = crouching and (2 - CROUCH_HIP_DROP) or 2
 end
@@ -365,7 +402,39 @@ local function handleCrouch(player: Player, payload: any)
 	if not SecurityService.Consume(player, "weapon.crouch", 8, 1) or not PlayerStateService.IsAlive(player) then
 		return
 	end
-	applyCrouch(player, payload.Crouching)
+	player:SetAttribute("Crouching", payload.Crouching)
+	if payload.Crouching then
+		-- You cannot sprint from a crouch; dropping down cancels it outright.
+		player:SetAttribute("Sprinting", false)
+	end
+	applyStance(player)
+end
+
+local function handleSprint(player: Player, payload: any)
+	if typeof(payload) ~= "table" or typeof(payload.Sprinting) ~= "boolean" then
+		return
+	end
+	if not SecurityService.Consume(player, "weapon.sprint", 10, 1) or not PlayerStateService.IsAlive(player) then
+		return
+	end
+	player:SetAttribute("Sprinting", payload.Sprinting)
+	if payload.Sprinting then
+		player:SetAttribute("Crouching", false)
+	end
+	applyStance(player)
+end
+
+-- Lean is published so other clients can tilt the peeking body.  The eye moves
+-- with it through the fire payload's `CameraPosition`, which is what lets a
+-- player shoot round a corner without stepping out from behind it.
+local function handleLean(player: Player, payload: any)
+	if typeof(payload) ~= "table" or typeof(payload.Lean) ~= "number" or payload.Lean ~= payload.Lean then
+		return
+	end
+	if not SecurityService.Consume(player, "weapon.lean", 12, 1) or not PlayerStateService.IsAlive(player) then
+		return
+	end
+	player:SetAttribute("Lean", math.clamp(payload.Lean, -1, 1))
 end
 
 function WeaponService.Init(networkService, securityService, playerStateService, ballisticsService, projectileService)
@@ -377,14 +446,18 @@ function WeaponService.Init(networkService, securityService, playerStateService,
 	NetworkService.Bind(Protocol.WeaponFire, handleFire)
 	NetworkService.Bind(Protocol.WeaponReload, handleReload)
 	NetworkService.Bind(Protocol.WeaponCrouch, handleCrouch)
+	NetworkService.Bind(Protocol.WeaponSprint, handleSprint)
+	NetworkService.Bind(Protocol.WeaponLean, handleLean)
 	local function hookPlayer(player: Player)
-		player.CharacterAdded:Connect(function()
+		local function reset()
 			player:SetAttribute("Crouching", false)
+			player:SetAttribute("Sprinting", false)
+			player:SetAttribute("Lean", 0)
 			task.defer(giveLoadout, player)
-		end)
+		end
+		player.CharacterAdded:Connect(reset)
 		if player.Character then
-			player:SetAttribute("Crouching", false)
-			task.defer(giveLoadout, player)
+			reset()
 		end
 	end
 	Players.PlayerAdded:Connect(hookPlayer)
