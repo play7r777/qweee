@@ -1,0 +1,21 @@
+--!strict
+
+-- A deliberately small network surface.  Client requests are action attempts;
+-- no action carries damage, a hit target, ammo, score or explosion results.
+local NetworkProtocol = {
+	Folder = "Network",
+	Request = "Request",
+	Cosmetic = "Cosmetic",
+
+	WeaponFire = "Weapon.Fire",
+	WeaponReload = "Weapon.Reload",
+	WeaponEquip = "Weapon.Equip",
+	C4Place = "C4.Place",
+	C4Detonate = "C4.Detonate",
+	MinePlace = "Mine.Place",
+	DroneLaunch = "Drone.Launch",
+	DroneInput = "Drone.Input",
+	DroneDetonate = "Drone.Detonate",
+}
+
+return table.freeze(NetworkProtocol)
