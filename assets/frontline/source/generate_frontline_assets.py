@@ -45,6 +45,10 @@ TILES: dict[str, tuple[tuple[float, float, float], str]] = {
     "Dirt": ((0.25, 0.17, 0.095), "dirt"),
     "Foliage": ((0.18, 0.25, 0.10), "foliage"),
     "Char": ((0.055, 0.050, 0.042), "char"),
+    "Brass": ((0.56, 0.37, 0.09), "brass"),
+    "Camo": ((0.16, 0.24, 0.12), "camo"),
+    "Rubber": ((0.07, 0.075, 0.06), "rubber"),
+    "Warning": ((0.72, 0.26, 0.04), "warning"),
 }
 TILE_ORDER = list(TILES)
 TILE_INDEX = {key: index for index, key in enumerate(TILE_ORDER)}
@@ -86,6 +90,15 @@ def tile_pixel(base: tuple[float, float, float], kind: str, x: int, y: int, widt
         line = 0.02 * math.sin(x * 0.8) * math.sin(y * 0.5)
     elif kind == "foliage":
         line = 0.04 * math.sin(x * 0.9) * math.cos(y * 0.7)
+    elif kind == "brass":
+        line = 0.04 * math.sin(x * 0.22) + (-0.05 if x % 36 < 2 else 0.0)
+    elif kind == "camo":
+        blotch = math.sin(x * 0.14 + y * 0.07) + math.cos(x * 0.06 - y * 0.18)
+        line = -0.10 if blotch > 0.72 else (0.06 if blotch < -0.72 else 0.0)
+    elif kind == "rubber":
+        line = 0.015 * math.sin(x * 0.7) * math.sin(y * 0.6)
+    elif kind == "warning":
+        line = -0.34 if (x + y) % 42 < 12 else 0.0
     elif kind == "char":
         line = 0.03 * math.sin(x * 0.5 + y * 0.8)
     shade = noise + line
@@ -524,6 +537,112 @@ def make_fence() -> bpy.types.Object:
     return b.finish()
 
 
+def make_forest_pine() -> bpy.types.Object:
+    """Dense, low-poly pine used many times by the expanded battlefield."""
+    b = Builder("forest_pine_01")
+    b.cylinder("Wood", (0, 0, 6.5), 0.42, 13.0, 8)
+    b.cylinder("Dirt", (0, 0, 0.16), 1.2, 0.32, 10)
+    for z, radius, depth in ((4.1, 3.7, 4.4), (6.8, 3.0, 4.2), (9.4, 2.25, 3.9), (11.7, 1.45, 3.5)):
+        b.cone("Foliage", (0, 0, z), radius, 0.12, depth, 10)
+    return b.finish()
+
+
+def weapon_barrel(b: Builder, length: float, y: float, z: float, radius: float = 0.10) -> None:
+    # Cylinders are Z-aligned by default; rotating them lays the barrel along Y.
+    b.cylinder("Metal", (0, y, z), radius, length, 10, (math.radians(90), 0, 0))
+    b.cylinder("Char", (0, y - length / 2 - 0.08, z), radius * 1.12, 0.18, 10, (math.radians(90), 0, 0))
+
+
+def make_weapon_ak74() -> bpy.types.Object:
+    b = Builder("weapon_ak74_01")
+    b.cube("Metal", (0, -0.1, 0.62), (0.55, 1.75, 0.48))
+    b.cube("Wood", (0, 1.15, 0.54), (0.47, 1.20, 0.38))
+    b.cube("Wood", (0, -1.18, 0.48), (0.42, 0.72, 0.22))
+    weapon_barrel(b, 2.9, -2.28, 0.72, 0.105)
+    b.cube("Char", (0, 0.24, 0.21), (0.40, 0.72, 0.62), (math.radians(-14), 0, 0))
+    b.cube("Camo", (0, -0.92, 1.02), (0.32, 0.62, 0.15))
+    return b.finish()
+
+
+def make_weapon_m4a1() -> bpy.types.Object:
+    b = Builder("weapon_m4a1_01")
+    b.cube("Metal", (0, -0.15, 0.68), (0.50, 1.65, 0.52))
+    b.cube("Rubber", (0, 1.12, 0.61), (0.44, 1.18, 0.36))
+    b.cube("Camo", (0, -1.25, 0.62), (0.44, 0.82, 0.30))
+    weapon_barrel(b, 3.25, -2.45, 0.74, 0.09)
+    b.cube("Char", (0, 0.20, 0.22), (0.35, 0.62, 0.62), (math.radians(-11), 0, 0))
+    b.cylinder("Metal", (0, -0.42, 1.08), 0.12, 0.46, 8)
+    return b.finish()
+
+
+def make_weapon_glock17() -> bpy.types.Object:
+    b = Builder("weapon_glock17_01")
+    b.cube("Metal", (0, -0.28, 0.48), (0.42, 1.48, 0.38))
+    b.cube("Rubber", (0, 0.38, 0.16), (0.34, 0.62, 0.72), (math.radians(-13), 0, 0))
+    weapon_barrel(b, 0.48, -1.12, 0.52, 0.09)
+    b.cube("Metal", (0, -0.12, 0.82), (0.12, 0.66, 0.08))
+    return b.finish()
+
+
+def make_weapon_m24() -> bpy.types.Object:
+    b = Builder("weapon_m24_01")
+    b.cube("Camo", (0, 0.0, 0.58), (0.48, 2.25, 0.42))
+    b.cube("Rubber", (0, 1.75, 0.55), (0.44, 1.32, 0.36))
+    weapon_barrel(b, 5.3, -3.05, 0.78, 0.10)
+    b.cylinder("Metal", (0, -0.35, 1.05), 0.20, 1.35, 10, (math.radians(90), 0, 0))
+    b.cube("Char", (0, 0.18, 0.22), (0.35, 0.66, 0.62), (math.radians(-12), 0, 0))
+    return b.finish()
+
+
+def make_weapon_rpk() -> bpy.types.Object:
+    b = Builder("weapon_rpk_01")
+    b.cube("Metal", (0, -0.12, 0.67), (0.58, 2.05, 0.54))
+    b.cube("Wood", (0, 1.34, 0.54), (0.50, 1.36, 0.38))
+    b.cube("Wood", (0, -1.38, 0.49), (0.44, 0.90, 0.24))
+    weapon_barrel(b, 4.35, -3.22, 0.76, 0.11)
+    b.cylinder("Metal", (0, 0.18, 0.24), 0.30, 0.72, 10)
+    b.cube("Char", (0, -0.26, 0.18), (0.43, 0.72, 0.52), (math.radians(-13), 0, 0))
+    return b.finish()
+
+
+def make_weapon_rpg7() -> bpy.types.Object:
+    b = Builder("weapon_rpg7_01")
+    b.cylinder("Camo", (0, -0.2, 0.72), 0.27, 4.6, 12, (math.radians(90), 0, 0))
+    b.cone("Warning", (0, -2.73, 0.72), 0.34, 0.12, 1.08, 12)
+    b.cone("Rubber", (0, 2.30, 0.72), 0.41, 0.30, 0.72, 12)
+    b.cube("Rubber", (0, 0.34, 0.16), (0.38, 0.72, 0.78), (math.radians(-12), 0, 0))
+    b.cube("Metal", (0, -0.42, 1.12), (0.25, 0.72, 0.14))
+    return b.finish()
+
+
+def make_bullet(asset_id: str, length: float, radius: float, tip: float) -> bpy.types.Object:
+    b = Builder(asset_id)
+    b.cylinder("Brass", (0, 0.10, radius), radius, length, 12, (math.radians(90), 0, 0))
+    b.cone("Metal", (0, -length / 2 - tip / 2 + 0.10, radius), radius * 0.92, 0.02, tip, 12)
+    b.cylinder("Char", (0, length / 2 + 0.14, radius), radius * 0.74, 0.08, 12, (math.radians(90), 0, 0))
+    return b.finish()
+
+
+def make_bullet_556() -> bpy.types.Object:
+    return make_bullet("bullet_556_01", 1.25, 0.13, 0.46)
+
+
+def make_bullet_762() -> bpy.types.Object:
+    return make_bullet("bullet_762_01", 1.54, 0.16, 0.57)
+
+
+def make_bullet_9mm() -> bpy.types.Object:
+    return make_bullet("bullet_9mm_01", 0.78, 0.14, 0.26)
+
+
+def make_rocket_rpg7() -> bpy.types.Object:
+    b = Builder("rocket_rpg7_01")
+    b.cylinder("Camo", (0, 0.36, 0.29), 0.29, 2.55, 12, (math.radians(90), 0, 0))
+    b.cone("Warning", (0, -1.23, 0.29), 0.41, 0.06, 1.05, 12)
+    b.cube("Metal", (0, 1.72, 0.29), (0.72, 0.68, 0.06))
+    return b.finish()
+
+
 ASSET_BUILDERS: list[tuple[str, Callable[[], bpy.types.Object]]] = [
     ("village_house_01", make_village_house),
     ("village_house_ruined", make_ruined_house),
@@ -545,6 +664,17 @@ ASSET_BUILDERS: list[tuple[str, Callable[[], bpy.types.Object]]] = [
     ("dead_tree_01", make_dead_tree),
     ("burned_car_01", make_burned_car),
     ("fence_segment_01", make_fence),
+    ("forest_pine_01", make_forest_pine),
+    ("weapon_ak74_01", make_weapon_ak74),
+    ("weapon_m4a1_01", make_weapon_m4a1),
+    ("weapon_glock17_01", make_weapon_glock17),
+    ("weapon_m24_01", make_weapon_m24),
+    ("weapon_rpk_01", make_weapon_rpk),
+    ("weapon_rpg7_01", make_weapon_rpg7),
+    ("bullet_556_01", make_bullet_556),
+    ("bullet_762_01", make_bullet_762),
+    ("bullet_9mm_01", make_bullet_9mm),
+    ("rocket_rpg7_01", make_rocket_rpg7),
 ]
 
 

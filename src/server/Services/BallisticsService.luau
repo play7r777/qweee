@@ -7,12 +7,18 @@ local MathUtil = require(ReplicatedStorage.Shared.Util.MathUtil)
 
 local DamageService
 local NetworkService
+local C4Service
+local MineService
+local DroneService
 
 local BallisticsService = {}
 
-function BallisticsService.Init(damageService, networkService)
+function BallisticsService.Init(damageService, networkService, c4Service, mineService, droneService)
 	DamageService = damageService
 	NetworkService = networkService
+	C4Service = c4Service
+	MineService = mineService
+	DroneService = droneService
 end
 
 function BallisticsService.FireBullet(player: Player, config, origin: Vector3, requestedDirection: Vector3, shotIndex: number)
@@ -54,8 +60,28 @@ function BallisticsService.FireBullet(player: Player, config, origin: Vector3, r
 		velocity += config.Gravity * step
 	end
 
-	NetworkService.FireAll("Tracer", { Origin = origin, End = position, Color = config.Category == "Sniper" and Color3.fromRGB(248, 215, 111) or Color3.fromRGB(255, 174, 80) })
+	NetworkService.FireAll("Tracer", {
+		Origin = origin,
+		End = position,
+		Color = config.Category == "Sniper" and Color3.fromRGB(248, 215, 111) or Color3.fromRGB(255, 174, 80),
+		ProjectileAssetId = config.ProjectileAssetId,
+	})
 	if not hitResult then
+		return
+	end
+	NetworkService.FireAll("BulletImpact", {
+		Position = hitResult.Position,
+		Normal = hitResult.Normal,
+		ProjectileAssetId = config.ProjectileAssetId,
+	})
+	NetworkService.FireAll("Sound", { Cue = "Bullet.Impact", Position = hitResult.Position })
+	if C4Service and C4Service.HitByBullet(hitResult.Instance, player) then
+		return
+	end
+	if MineService and MineService.HitByBullet(hitResult.Instance, player) then
+		return
+	end
+	if DroneService and DroneService.HitByBullet(hitResult.Instance, player) then
 		return
 	end
 	local target = hitResult.Instance:FindFirstAncestorOfClass("Model")

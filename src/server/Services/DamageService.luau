@@ -12,6 +12,7 @@ export type DamageContext = {
 	HitPart: BasePart?,
 	HitPosition: Vector3,
 	WeaponId: string?,
+	AllowSelfDamage: boolean?,
 }
 
 local DamageService = {}
@@ -60,7 +61,8 @@ function DamageService.ApplyDamage(context: DamageContext): boolean
 	end
 	local targetPlayer = playerFromModel(context.Target)
 	if context.Attacker and targetPlayer then
-		if context.Attacker == targetPlayer or context.Attacker.Team == targetPlayer.Team then
+		if (context.Attacker == targetPlayer and not context.AllowSelfDamage)
+			or (context.Attacker ~= targetPlayer and context.Attacker.Team == targetPlayer.Team) then
 			return false
 		end
 		if PlayerStateService.IsSpawnProtected(targetPlayer) then

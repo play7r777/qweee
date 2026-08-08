@@ -25,7 +25,7 @@ def main() -> None:
 
     protocol = read("src/shared/NetworkProtocol.luau")
     server = "\n".join(path.read_text(encoding="utf-8") for path in (ROOT / "src/server/Services").glob("*.luau"))
-    for action in re.findall(r'^\s*(WeaponFire|WeaponReload|C4Place|C4Detonate|MinePlace|DroneLaunch|DroneInput|DroneDetonate)\s*=', protocol, re.M):
+    for action in re.findall(r'^\s*(WeaponFire|WeaponReload|C4Place|C4Detonate|MinePlace|DroneLaunch|DroneExit|DroneInput)\s*=', protocol, re.M):
         require(f"Protocol.{action}" in server, f"network action {action} is not bound server-side")
 
     required_services = {"ArenaService", "BallisticsService", "DamageService", "DroneService", "ExplosionService", "MatchService", "MineService", "SpawnService", "WeaponService"}
@@ -37,6 +37,15 @@ def main() -> None:
     placed = set(re.findall(r'Id\s*=\s*"([a-z0-9_]+)"', map_config))
     for asset_id in placed:
         require(f'asset("{asset_id}"' in catalog, f"map refers to unknown asset {asset_id}")
+
+    require("Bounds = Vector3.new(760, 16, 760)" in map_config, "map was not expanded to the forest bounds")
+    require("forest_pine_01" in server and 'asset("forest_pine_01"' in catalog, "forest placement is missing")
+    require("MuzzleOffset" in weapons and "ProjectileAssetId" in weapons, "weapons are missing 3D muzzle/projectile metadata")
+    require("Muzzle" in read("src/server/Services/WeaponService.luau"), "weapon fire does not originate at a muzzle")
+    require("BulletImpactMark" in read("src/client/Controllers/VfxController.luau"), "persistent bullet impact VFX is missing")
+    require("ToggleCooldown = 5" in read("src/shared/Config/DroneConfig.luau"), "drone cooldown is not five seconds")
+    require("DroneExit" in read("src/server/Services/DroneService.luau"), "drone park/re-entry is missing")
+    require("LockFirstPerson" in read("src/client/Controllers/CameraController.luau"), "first-person-only camera is missing")
 
     print(f"OK: {len(weapon_ids)} weapons, {len(placed)} placed asset types, {len(required_services)} required services")
 

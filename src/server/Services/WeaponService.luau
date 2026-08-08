@@ -6,6 +6,7 @@ local RunService = game:GetService("RunService")
 
 local Protocol = require(ReplicatedStorage.Shared.NetworkProtocol)
 local Weapons = require(ReplicatedStorage.Shared.Config.Weapons)
+local WeaponModelFactory = require(script.Parent.WeaponModelFactory)
 
 type WeaponState = {
 	Ammo: number,
@@ -81,13 +82,29 @@ local function createTool(weaponId: string, config): Tool
 	tool:SetAttribute("Automatic", config.Automatic)
 	local handle = Instance.new("Part")
 	handle.Name = "Handle"
-	handle.Size = config.Category == "Rocket" and Vector3.new(0.42, 0.42, 2.4) or Vector3.new(0.28, 0.48, 1.9)
+	handle.Size = Vector3.new(0.28, 0.32, 0.55)
 	handle.Color = Color3.fromRGB(57, 65, 57)
 	handle.Material = Enum.Material.Metal
 	handle.CanCollide = false
+	handle.CanTouch = false
+	handle.CanQuery = false
 	handle.Massless = true
 	handle.Parent = tool
+	tool.Grip = CFrame.new(0, -0.75, -0.65)
+	WeaponModelFactory.Attach(tool, config)
 	return tool
+end
+
+local function muzzleOrigin(tool: Tool, config): Vector3?
+	local handle = tool:FindFirstChild("Handle")
+	if not handle or not handle:IsA("BasePart") then
+		return nil
+	end
+	local muzzle = handle:FindFirstChild("Muzzle")
+	if muzzle and muzzle:IsA("Attachment") then
+		return muzzle.WorldPosition
+	end
+	return (handle.CFrame * CFrame.new(config.MuzzleOffset)).Position
 end
 
 local function giveLoadout(player: Player)
@@ -139,6 +156,10 @@ local function handleFire(player: Player, payload: any)
 	if not SecurityService.ValidateOrigin(character, payload.Origin, 7) or not SecurityService.ValidateTimestamp(payload.Timestamp, 0.8) then
 		return
 	end
+	local origin = muzzleOrigin(tool, config)
+	if not origin or (payload.Origin - origin).Magnitude > 3.5 then
+		return
+	end
 	local state = stateFor(player, config.Id, config)
 	local now = os.clock()
 	if state.Reloading or now < state.OverheatedUntil or now - state.LastShotAt < config.FireInterval * 0.88 or state.Ammo <= 0 then
@@ -156,10 +177,11 @@ local function handleFire(player: Player, payload: any)
 	end
 	publishState(player, config.Id, tool, state)
 	PlayerStateService.ClearSpawnProtection(player)
+	NetworkService.FireAll("Sound", { Cue = config.SoundCue, Position = origin })
 	if config.Projectile then
-		ProjectileService.Launch(player, config, payload.Origin, direction)
+		ProjectileService.Launch(player, config, origin, direction)
 	else
-		BallisticsService.FireBullet(player, config, payload.Origin, direction, state.ShotIndex)
+		BallisticsService.FireBullet(player, config, origin, direction, state.ShotIndex)
 	end
 end
 
@@ -178,6 +200,11 @@ local function handleReload(player: Player, payload: any)
 	end
 	state.Reloading = true
 	publishState(player, config.Id, tool, state)
+	local handle = tool:FindFirstChild("Handle")
+	NetworkService.FireAll("Sound", {
+		Cue = "Weapon.Reload",
+		Position = handle and handle:IsA("BasePart") and handle.Position or Vector3.zero,
+	})
 	task.delay(config.ReloadTime, function()
 		if not player.Parent then
 			return

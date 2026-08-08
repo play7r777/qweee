@@ -32,9 +32,47 @@ end
 
 local function activeTool(): Tool?
 	local character = player.Character
-	if not character then return nil end
-	for _, child in ipairs(character:GetChildren()) do if child:IsA("Tool") and child:GetAttribute("CombatTool") then return child end end
+	if not character then
+		return nil
+	end
+	for _, child in ipairs(character:GetChildren()) do
+		if child:IsA("Tool") and child:GetAttribute("CombatTool") then
+			return child
+		end
+	end
 	return nil
+end
+
+local function crosshair(parent: Instance): Frame
+	local root = Instance.new("Frame")
+	root.Name = "Crosshair"
+	root.AnchorPoint = Vector2.new(0.5, 0.5)
+	root.Position = UDim2.fromScale(0.5, 0.5)
+	root.Size = UDim2.fromOffset(30, 30)
+	root.BackgroundTransparency = 1
+	root.Parent = parent
+	for _, data in ipairs({
+		{ "Top", UDim2.fromOffset(14, 2), UDim2.fromOffset(2, 7) },
+		{ "Bottom", UDim2.fromOffset(14, 21), UDim2.fromOffset(2, 7) },
+		{ "Left", UDim2.fromOffset(2, 14), UDim2.fromOffset(7, 2) },
+		{ "Right", UDim2.fromOffset(21, 14), UDim2.fromOffset(7, 2) },
+	}) do
+		local line = Instance.new("Frame")
+		line.Name = data[1]
+		line.Position = data[2]
+		line.Size = data[3]
+		line.BorderSizePixel = 0
+		line.BackgroundColor3 = Color3.fromRGB(231, 244, 212)
+		line.Parent = root
+	end
+	local dot = Instance.new("Frame")
+	dot.Name = "Dot"
+	dot.Position = UDim2.fromOffset(14, 14)
+	dot.Size = UDim2.fromOffset(2, 2)
+	dot.BorderSizePixel = 0
+	dot.BackgroundColor3 = Color3.fromRGB(231, 244, 212)
+	dot.Parent = root
+	return root
 end
 
 function HudController.Start()
@@ -49,17 +87,26 @@ function HudController.Start()
 	timerLabel.TextSize = 15
 	hitMarker = text(gui, "Hit", UDim2.fromScale(0.46, 0.44), UDim2.fromScale(0.08, 0.10), Enum.TextXAlignment.Center)
 	hitMarker.Text = ""
+	local sight = crosshair(gui)
 	RunService.RenderStepped:Connect(function()
 		local tool = activeTool()
 		if tool then
 			ammoLabel.Text = string.format("%s  %d / %d", tool.Name, tool:GetAttribute("Ammo") or 0, tool:GetAttribute("Reserve") or 0)
-		else ammoLabel.Text = "" end
-		statusLabel.Text = player:GetAttribute("CombatState") == "ControllingDrone" and "FPV CONTROL  •  WASD / E C / LMB" or "G C4  •  H DETONATE  •  M MINE  •  Q FPV"
+		else
+			ammoLabel.Text = ""
+		end
+		local controllingDrone = player:GetAttribute("CombatState") == "ControllingDrone"
+		statusLabel.Text = controllingDrone and "FPV CONTROL  •  WASD / E C  •  Q PARK" or "G C4  •  H DETONATE  •  M MINE  •  Q FPV"
+		sight.Visible = not controllingDrone
 	end)
 	cosmetic.OnClientEvent:Connect(function(effect: string, payload: any)
 		if effect == "HitMarker" then
 			hitMarker.Text = typeof(payload) == "table" and payload.Headshot and "✦" or "×"
-			task.delay(0.08, function() if hitMarker then hitMarker.Text = "" end end)
+			task.delay(0.08, function()
+				if hitMarker then
+					hitMarker.Text = ""
+				end
+			end)
 		elseif effect == "Match.Score" and typeof(payload) == "table" then
 			scoreLabel.Text = string.format("NORTH %d  —  %d SOUTH", payload.TeamA or 0, payload.TeamB or 0)
 		elseif effect == "Match.Timer" and typeof(payload) == "table" then

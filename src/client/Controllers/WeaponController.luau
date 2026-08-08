@@ -26,6 +26,15 @@ local function equippedConfig()
 	return typeof(id) == "string" and Weapons.Get(id) or nil
 end
 
+local function muzzlePosition(tool: Tool, fallback: Vector3): Vector3
+	local handle = tool:FindFirstChild("Handle")
+	local muzzle = handle and handle:FindFirstChild("Muzzle")
+	if muzzle and muzzle:IsA("Attachment") then
+		return muzzle.WorldPosition
+	end
+	return fallback
+end
+
 local function requestShot()
 	local config = equippedConfig()
 	local camera = Workspace.CurrentCamera
@@ -37,7 +46,7 @@ local function requestShot()
 	shotNumber += 1
 	request:FireServer(Protocol.WeaponFire, {
 		WeaponId = config.Id,
-		Origin = camera.CFrame.Position,
+		Origin = muzzlePosition(equipped, camera.CFrame.Position),
 		Direction = camera.CFrame.LookVector,
 		Timestamp = Workspace:GetServerTimeNow(),
 	})

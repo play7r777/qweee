@@ -4,15 +4,21 @@
 local controllers = script.Controllers
 
 local RecoilController = require(controllers.RecoilController)
+local CameraController = require(controllers.CameraController)
+local ViewmodelController = require(controllers.ViewmodelController)
 local WeaponController = require(controllers.WeaponController)
 local DroneController = require(controllers.DroneController)
 local VfxController = require(controllers.VfxController)
+local AudioController = require(controllers.AudioController)
 local HudController = require(controllers.HudController)
 
+CameraController.Start()
 RecoilController.Start()
 VfxController.Start()
+AudioController.Start()
 WeaponController.Start()
 DroneController.Start()
 HudController.Start()
+ViewmodelController.Start()
 
 print("[Frontline] Client controllers initialized.")

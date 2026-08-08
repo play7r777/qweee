@@ -16,9 +16,8 @@ playable with correctly sized fallback structures.
 | R | Reload |
 | G / H | Place / detonate C4 |
 | M | Place mine |
-| Q | Launch FPV drone |
+| Q | Launch/re-enter FPV drone; while controlling, park it in the clouds |
 | W/S, A/D, E/C | FPV throttle, yaw and pitch |
-| Left mouse or X during FPV | Server-validated detonation |
 
 The initial loadout includes AK-74, M4A1, Glock 17, M24, RPK and RPG-7. Each
 tool's ammo, reserve and LMG heat are server-controlled replicated attributes.
@@ -32,11 +31,12 @@ timestamps and rate/cooldowns are valid, and that its own ammo/reload/heat state
 permits the action. It raycasts ballistic travel, applies the weapon's damage
 and headshot multiplier, and broadcasts cosmetic tracers separately.
 
-RPGs use a server-owned physical projectile. C4, mines and FPV detonation call
-the same server-side explosion and damage services. FPV movement is an
-anchored, server-simulated session: the client sends bounded throttle/yaw/pitch
-input at a capped rate, while the server enforces speed, collision, lifetime and
-signal range.
+RPGs use a server-owned physical projectile. C4 and mines use the same
+server-side explosion and damage services; both react to bullets and nearby
+explosions, while C4 can damage its owner. Mines use reliable proximity checks
+after arming. FPV movement is an anchored, server-simulated session: `Q` parks
+the drone without detonating it, it can be re-entered after a five-second
+cooldown, and it is destroyed only when a bullet hits it.
 
 ## Project modules
 

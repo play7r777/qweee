@@ -15,6 +15,10 @@ EXPECTED = {
     "sandbag_wall_01", "concrete_barrier_01", "trench_segment_01", "watchtower_01",
     "checkpoint_01", "crate_stack_01", "barrel_cluster_01", "rubble_pile_01",
     "utility_pole_01", "dead_tree_01", "burned_car_01", "fence_segment_01",
+    "forest_pine_01",
+    "weapon_ak74_01", "weapon_m4a1_01", "weapon_glock17_01", "weapon_m24_01",
+    "weapon_rpk_01", "weapon_rpg7_01",
+    "bullet_556_01", "bullet_762_01", "bullet_9mm_01", "rocket_rpg7_01",
 }
 
 

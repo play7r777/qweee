@@ -10,10 +10,72 @@ local Protocol = require(ReplicatedStorage.Shared.NetworkProtocol)
 local cosmetic = ReplicatedStorage:WaitForChild(Protocol.Folder):WaitForChild(Protocol.Cosmetic) :: RemoteEvent
 local VfxController = {}
 
+local function firstBasePart(root: Instance): BasePart?
+	if root:IsA("BasePart") then
+		return root
+	end
+	for _, descendant in ipairs(root:GetDescendants()) do
+		if descendant:IsA("BasePart") then
+			return descendant
+		end
+	end
+	return nil
+end
+
+local function projectileModel(assetId: any, position: Vector3, direction: Vector3)
+	local templates = ReplicatedStorage:FindFirstChild("AssetTemplates")
+	local source = templates and typeof(assetId) == "string" and templates:FindFirstChild(assetId)
+	if source then
+		local clone = source:Clone()
+		local root = firstBasePart(clone)
+		if root then
+			for _, descendant in ipairs(clone:GetDescendants()) do
+				if descendant:IsA("BasePart") then
+					descendant.Anchored = true
+					descendant.CanCollide = false
+					descendant.CanTouch = false
+					descendant.CanQuery = false
+				end
+			end
+			if clone:IsA("Model") then
+				clone:PivotTo(CFrame.lookAt(position, position + direction))
+			elseif clone:IsA("BasePart") then
+				clone.Anchored = true
+				clone.CanCollide = false
+				clone.CanTouch = false
+				clone.CanQuery = false
+				clone.CFrame = CFrame.lookAt(position, position + direction)
+			end
+			clone.Parent = Workspace
+			Debris:AddItem(clone, 0.09)
+			return
+		end
+		clone:Destroy()
+	end
+	-- A fallback is still a small 3D projectile while Studio meshes are pending.
+	local bullet = Instance.new("Part")
+	bullet.Name = "BulletModel"
+	bullet.Shape = Enum.PartType.Cylinder
+	bullet.Size = Vector3.new(0.12, 0.42, 0.12)
+	bullet.Color = Color3.fromRGB(213, 165, 65)
+	bullet.Material = Enum.Material.Metal
+	bullet.Anchored = true
+	bullet.CanCollide = false
+	bullet.CanTouch = false
+	bullet.CanQuery = false
+	bullet.CFrame = CFrame.lookAt(position, position + direction) * CFrame.Angles(math.rad(90), 0, 0)
+	bullet.Parent = Workspace
+	Debris:AddItem(bullet, 0.09)
+end
+
 local function tracer(payload: any)
-	if typeof(payload) ~= "table" or typeof(payload.Origin) ~= "Vector3" or typeof(payload.End) ~= "Vector3" then return end
+	if typeof(payload) ~= "table" or typeof(payload.Origin) ~= "Vector3" or typeof(payload.End) ~= "Vector3" then
+		return
+	end
 	local length = (payload.End - payload.Origin).Magnitude
-	if length < 0.1 then return end
+	if length < 0.1 then
+		return
+	end
 	local part = Instance.new("Part")
 	part.Name = "Tracer"
 	part.Anchored = true
@@ -25,10 +87,31 @@ local function tracer(payload: any)
 	part.CFrame = CFrame.lookAt((payload.Origin + payload.End) / 2, payload.End)
 	part.Parent = Workspace
 	Debris:AddItem(part, 0.055)
+	projectileModel(payload.ProjectileAssetId, payload.Origin:Lerp(payload.End, 0.55), payload.End - payload.Origin)
+end
+
+local function bulletImpact(payload: any)
+	if typeof(payload) ~= "table" or typeof(payload.Position) ~= "Vector3" or typeof(payload.Normal) ~= "Vector3" then
+		return
+	end
+	local mark = Instance.new("Part")
+	mark.Name = "BulletImpactMark"
+	mark.Anchored = true
+	mark.CanCollide = false
+	mark.CanTouch = false
+	mark.CanQuery = false
+	mark.Material = Enum.Material.SmoothPlastic
+	mark.Color = Color3.fromRGB(31, 28, 23)
+	mark.Size = Vector3.new(0.19, 0.19, 0.012)
+	mark.CFrame = CFrame.lookAt(payload.Position + payload.Normal * 0.012, payload.Position + payload.Normal)
+	mark.Parent = Workspace
+	Debris:AddItem(mark, 8)
 end
 
 local function explosion(payload: any)
-	if typeof(payload) ~= "table" or typeof(payload.Position) ~= "Vector3" then return end
+	if typeof(payload) ~= "table" or typeof(payload.Position) ~= "Vector3" then
+		return
+	end
 	local flash = Instance.new("Part")
 	flash.Shape = Enum.PartType.Ball
 	flash.Anchored = true
@@ -40,13 +123,22 @@ local function explosion(payload: any)
 	flash.Size = Vector3.new(1, 1, 1)
 	flash.Position = payload.Position
 	flash.Parent = Workspace
-	TweenService:Create(flash, TweenInfo.new(0.18), { Size = Vector3.new((payload.Radius or 10) * 2, (payload.Radius or 10) * 2, (payload.Radius or 10) * 2), Transparency = 1 }):Play()
+	TweenService:Create(flash, TweenInfo.new(0.18), {
+		Size = Vector3.new((payload.Radius or 10) * 2, (payload.Radius or 10) * 2, (payload.Radius or 10) * 2),
+		Transparency = 1,
+	}):Play()
 	Debris:AddItem(flash, 0.2)
 end
 
 function VfxController.Start()
 	cosmetic.OnClientEvent:Connect(function(effect: string, payload: any)
-		if effect == "Tracer" then tracer(payload) elseif effect == "Explosion" then explosion(payload) end
+		if effect == "Tracer" then
+			tracer(payload)
+		elseif effect == "BulletImpact" then
+			bulletImpact(payload)
+		elseif effect == "Explosion" then
+			explosion(payload)
+		end
 	end)
 end
 

@@ -14,8 +14,8 @@ local NetworkProtocol = {
 	C4Detonate = "C4.Detonate",
 	MinePlace = "Mine.Place",
 	DroneLaunch = "Drone.Launch",
+	DroneExit = "Drone.Exit",
 	DroneInput = "Drone.Input",
-	DroneDetonate = "Drone.Detonate",
 }
 
 return table.freeze(NetworkProtocol)

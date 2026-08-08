@@ -8,7 +8,8 @@ while importing. Studio resolves `map_Kd frontline_atlas.png` during **Import
    `ReplicatedStorage/AssetTemplates`.
 2. In Studio choose **Home → Import 3D** and import every OBJ from
    `assets/frontline/models`.
-3. Keep the generated name exactly as-is (for example `village_house_01`).
+3. Keep the generated name exactly as-is (for example `village_house_01`,
+   `weapon_ak74_01` or `bullet_556_01`).
    If Studio makes a Model wrapper, retain that wrapper name.
 4. Move every imported object into `ReplicatedStorage/AssetTemplates`.
 5. Play-test. `ServerScriptService/Server` reports any missing template.
@@ -24,3 +25,7 @@ The authoritative map assembly stays server-side: clone assets with
 `AssetLibrary.CloneOrFallback`, parent the clone to `Workspace.Map`, and set
 collision groups/tags there. Do not put active map instances in
 `ReplicatedStorage`; it is a template library only.
+
+Weapon and projectile models are also looked up in `AssetTemplates` by
+`WeaponModelFactory` and `VfxController`. They are deliberately templates,
+not active gameplay instances.

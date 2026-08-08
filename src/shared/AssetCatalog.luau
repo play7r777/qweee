@@ -50,6 +50,7 @@ local definitions: { AssetDefinition } = {
 	asset("rubble_pile_01", "Prop", Color3.fromRGB(103, 97, 84), Vector3.new(6, 4, 2), { "Cover", "Decorative" }),
 	asset("utility_pole_01", "Prop", Color3.fromRGB(86, 66, 43), Vector3.new(2, 2, 12), { "Decorative" }),
 	asset("dead_tree_01", "Prop", Color3.fromRGB(82, 61, 39), Vector3.new(7, 7, 10), { "Decorative" }),
+	asset("forest_pine_01", "Prop", Color3.fromRGB(54, 83, 44), Vector3.new(9, 9, 18), { "Decorative", "Forest" }),
 	asset("burned_car_01", "Prop", Color3.fromRGB(57, 57, 52), Vector3.new(7, 4, 3), { "Cover", "DestructibleVisual" }),
 	asset("fence_segment_01", "Prop", Color3.fromRGB(91, 78, 58), Vector3.new(8, 1, 3), { "Cover", "Decorative" }),
 }

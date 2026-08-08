@@ -4,6 +4,8 @@ local Workspace = game:GetService("Workspace")
 
 local DamageService
 local NetworkService
+local ReactiveC4
+local ReactiveMines
 
 local ExplosionService = {}
 
@@ -19,8 +21,14 @@ function ExplosionService.Init(damageService, networkService)
 	NetworkService = networkService
 end
 
-function ExplosionService.Explode(position: Vector3, maximumDamage: number, radius: number, attacker: Player?, source: string)
+function ExplosionService.ConfigureReactiveExplosives(c4Service, mineService)
+	ReactiveC4 = c4Service
+	ReactiveMines = mineService
+end
+
+function ExplosionService.Explode(position: Vector3, maximumDamage: number, radius: number, attacker: Player?, source: string, options: { AllowSelfDamage: boolean? }?)
 	NetworkService.FireAll("Explosion", { Position = position, Radius = radius, Source = source })
+	NetworkService.FireAll("Sound", { Cue = "Explosion." .. source, Position = position })
 	local seen: { [Model]: boolean } = {}
 	for _, part in ipairs(Workspace:GetPartBoundsInRadius(position, radius)) do
 		local model = part:FindFirstAncestorOfClass("Model")
@@ -38,9 +46,16 @@ function ExplosionService.Explode(position: Vector3, maximumDamage: number, radi
 					DamageType = source,
 					HitPart = part,
 					HitPosition = position,
+					AllowSelfDamage = options and options.AllowSelfDamage,
 				})
 			end
 		end
+	end
+	if ReactiveC4 then
+		ReactiveC4.TriggerInRadius(position, radius, attacker)
+	end
+	if ReactiveMines then
+		ReactiveMines.TriggerInRadius(position, radius, attacker)
 	end
 end
 

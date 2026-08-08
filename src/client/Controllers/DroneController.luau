@@ -31,7 +31,9 @@ local function endControl()
 	if camera then
 		camera.CameraType = Enum.CameraType.Custom
 		local humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
-		if humanoid then camera.CameraSubject = humanoid end
+		if humanoid then
+			camera.CameraSubject = humanoid
+		end
 	end
 end
 
@@ -41,28 +43,39 @@ function DroneController.Start()
 			drone = payload.Drone
 			controlling = true
 			local camera = Workspace.CurrentCamera
-			if camera then camera.CameraType = Enum.CameraType.Scriptable end
+			if camera then
+				camera.CameraType = Enum.CameraType.Scriptable
+			end
 		elseif effect == "Drone.Ended" then
 			endControl()
 		end
 	end)
 	UserInputService.InputBegan:Connect(function(input, processed)
-		if processed then return end
-		if input.KeyCode == Enum.KeyCode.Q and not controlling then
-			request:FireServer(Protocol.DroneLaunch, {})
+		if processed then
+			return
+		end
+		if input.KeyCode == Enum.KeyCode.Q then
+			if controlling then
+				request:FireServer(Protocol.DroneExit, {})
+			else
+				request:FireServer(Protocol.DroneLaunch, {})
+			end
 		elseif controlling then
 			pressed[input.KeyCode] = true
-			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.KeyCode == Enum.KeyCode.X then request:FireServer(Protocol.DroneDetonate, {}) end
 		end
 	end)
 	UserInputService.InputEnded:Connect(function(input)
 		pressed[input.KeyCode] = nil
 	end)
 	RunService.RenderStepped:Connect(function()
-		if not controlling or not drone or not drone.Parent then return end
+		if not controlling or not drone or not drone.Parent then
+			return
+		end
 		local core = drone.PrimaryPart
 		local camera = Workspace.CurrentCamera
-		if core and camera then camera.CFrame = core.CFrame * CFrame.new(0, 0.16, -0.32) end
+		if core and camera then
+			camera.CFrame = core.CFrame * CFrame.new(0, 0.16, -0.32)
+		end
 		if os.clock() - lastSent >= 1 / DroneConfig.InputRate then
 			lastSent = os.clock()
 			request:FireServer(Protocol.DroneInput, {
