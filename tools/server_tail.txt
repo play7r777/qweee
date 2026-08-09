@@ -1,0 +1,162 @@
+local requestedOrigin = payload.MuzzlePosition
+	-- The rendered pose is smoothed client-side, so during hip/ADS transitions the
+	-- exact visible muzzle lies between both configured endpoints.  Accept that
+	-- point only inside a tight radius around the server-derived weapon pose.
+	local muzzleOrigin = expectedOrigin
+	if MathUtil.IsFiniteVector3(requestedOrigin) and (requestedOrigin - expectedOrigin).Magnitude <= 0.65 then
+		muzzleOrigin = requestedOrigin
+	end
+	local origin = clearOrigin(character, eye, muzzleOrigin)
+	-- Accepted fire always cancels server-owned sprint, even if a modified client
+	-- omitted the matching sprint request.  Damage/rate/ammo validation above is unchanged.
+	if player:GetAttribute("Sprinting") == true then
+		player:SetAttribute("Sprinting", false)
+		applyStance(player)
+	end
+	-- Other players see the streak leave the gun in this player's hands.
+	local visual = visualMuzzle(tool, config) or origin
+
+	state.LastShotAt = now
+	state.ShotIndex += 1
+	state.Ammo -= 1
+	if config.HeatPerShot then
+		state.Heat += config.HeatPerShot
+		if config.OverheatThreshold and state.Heat >= config.OverheatThreshold then
+			state.Heat = config.OverheatThreshold
+			state.OverheatedUntil = now + (config.OverheatLockTime or 1)
+		end
+	end
+	publishState(player, config.Id, tool, state)
+	PlayerStateService.ClearSpawnProtection(player)
+	-- Confirming the round is what releases the client's recoil kick.
+	if typeof(payload.ShotId) == "number" then
+		NetworkService.FireClient(player, "Weapon.Confirmed", { WeaponId = config.Id, ShotId = payload.ShotId })
+	end
+	NetworkService.FireAll("Sound", { Cue = config.SoundCue, Position = visual })
+	local fireDirection = solveFireDirection(character, config, eye, direction, origin)
+	if config.Projectile then
+		ProjectileService.Launch(player, config, origin, fireDirection)
+	else
+		BallisticsService.FireBullet(player, config, origin, fireDirection, state.ShotIndex, payload.Aiming == true, visual)
+	end
+end
+
+local function handleReload(player: Player, payload: any)
+	if typeof(payload) ~= "table" or typeof(payload.WeaponId) ~= "string" then
+		return
+	end
+	if not SecurityService.Consume(player, "weapon.reload", 12, 1) then
+		return
+	end
+	local config = Weapons.Get(payload.WeaponId)
+	local tool = config and equippedTool(player, config.Id)
+	if not config or not tool or not PlayerStateService.IsAlive(player) then
+		return
+	end
+	local state = stateFor(player, config.Id, config)
+	local infinite = config.InfiniteReserve == true
+	if state.Reloading or state.Ammo >= config.MagazineSize or (not infinite and state.Reserve <= 0) then
+		return
+	end
+	state.Reloading = true
+	state.ReloadToken += 1
+	local token = state.ReloadToken
+	publishState(player, config.Id, tool, state)
+	local handle = tool:FindFirstChild("Handle")
+	NetworkService.FireAll("Sound", {
+		Cue = "Weapon.Reload",
+		Position = handle and handle:IsA("BasePart") and handle.Position or Vector3.zero,
+	})
+	task.delay(config.ReloadTime, function()
+		if not player.Parent then
+			return
+		end
+		-- A newer reload, a respawn or a fresh loadout invalidates this one.
+		if playerStates(player)[config.Id] ~= state or state.ReloadToken ~= token then
+			return
+		end
+		local wanted = config.MagazineSize - state.Ammo
+		local amount = infinite and wanted or math.min(wanted, state.Reserve)
+		state.Ammo += amount
+		if not infinite then
+			state.Reserve -= amount
+		end
+		state.Reloading = false
+		publishState(player, config.Id, nil, state)
+	end)
+end
+
+-- Crouching is server-owned so the reduced speed and lowered hitbox are the
+-- same for the shooter and for everyone shooting at them.  Sprint and lean ride
+-- the same rails for the same reason.
+local STANDING_SPEED = 16
+local CROUCH_SPEED = 7.5
+local SPRINT_SPEED = 25
+local CROUCH_HIP_DROP = 1.35
+
+-- One place decides the walk speed, so sprinting out of a crouch and crouching
+-- out of a sprint can never leave the two states fighting over it.
+applyStance = function(player: Player)
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not humanoid then
+		return
+	end
+	-- Drone control already zeroes movement; don't fight it.
+	if PlayerStateService.GetCombatState(player) ~= "Normal" then
+		return
+	end
+	local crouching = player:GetAttribute("Crouching") == true
+	local sprinting = player:GetAttribute("Sprinting") == true and not crouching
+	humanoid.WalkSpeed = crouching and CROUCH_SPEED or (sprinting and SPRINT_SPEED or STANDING_SPEED)
+	humanoid.JumpPower = crouching and 0 or 50
+	humanoid.HipHeight = crouching and (2 - CROUCH_HIP_DROP) or 2
+end
+
+local function handleCrouch(player: Player, payload: any)
+	if typeof(payload) ~= "table" or typeof(payload.Crouching) ~= "boolean" then
+		return
+	end
+	if not SecurityService.Consume(player, "weapon.crouch", 8, 1) or not PlayerStateService.IsAlive(player) then
+		return
+	end
+	player:SetAttribute("Crouching", payload.Crouching)
+	if payload.Crouching then
+		-- You cannot sprint from a crouch; dropping down cancels it outright.
+		player:SetAttribute("Sprinting", false)
+	end
+	applyStance(player)
+end
+
+local function handleSprint(player: Player, payload: any)
+	if typeof(payload) ~= "table" or typeof(payload.Sprinting) ~= "boolean" then
+		return
+	end
+	if not SecurityService.Consume(player, "weapon.sprint", 10, 1) or not PlayerStateService.IsAlive(player) then
+		return
+	end
+	-- A client cannot regain sprint while its weapon is in an ADS/fire lock.
+	-- Requests to start sprint are ignored unless the client explicitly reports
+	-- neither state; accepted shots independently cancel sprint in handleFire.
+	local blocked = payload.Aiming == true or payload.Firing == true
+	local nextSprinting = payload.Sprinting and not blocked
+	player:SetAttribute("Sprinting", nextSprinting)
+	if nextSprinting then
+		player:SetAttribute("Crouching", false)
+	end
+	applyStance(player)
+end
+
+-- Lean is published so other clients can tilt the peeking body.  The eye moves
+-- with it through the fire payload's `CameraPosition`, which is what lets a
+-- player shoot round a corner without stepping out from behind it.
+local function handleLean(player: Player, payload: any)
+	if typeof(payload) ~= "table" or typeof(payload.Lean) ~= "number" or payload.Lean ~= payload.Lean then
+		return
+	end
+	if not SecurityService.Consume(player, "weapon.lean", 12, 1) or not PlayerStateService.IsAlive(player) then
+		return
+	end
+	player:SetAttribute("Lean", math.clamp(payload.Lean, -1, 1))
+end
+

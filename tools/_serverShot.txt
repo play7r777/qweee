@@ -1,0 +1,123 @@
+e.ValidateTimestamp(payload.Timestamp, 1.5) then
+		reject(player, config.Id, payload.ShotId)
+		return
+	end
+	local state = stateFor(player, config.Id, config)
+	local now = os.clock()
+	-- 0.8 leaves room for network jitter.  At 0.88 a burst that arrived a few
+	-- milliseconds early was dropped after the client had already kicked.
+	if state.Reloading or now < state.OverheatedUntil or now - state.LastShotAt < config.FireInterval * 0.8 or state.Ammo <= 0 then
+		reject(player, config.Id, payload.ShotId)
+		return
+	end
+
+	-- The eye is the ray origin for aim resolution.  The client's camera is
+	-- trusted only while it sits near the head; the tolerance also covers the
+	-- lateral shift of a lean, so peeking really does move the shot with it.
+	local head = character:FindFirstChild("Head") or character:FindFirstChild("HumanoidRootPart")
+	if not head or not head:IsA("BasePart") then
+		reject(player, config.Id, payload.ShotId)
+		return
+	end
+	local eye = head.Position
+	if MathUtil.IsFiniteVector3(payload.CameraPosition) and (payload.CameraPosition - eye).Magnitude <= 8 then
+		eye = payload.CameraPosition
+	end
+	local expectedOrigin = fireOrigin(eye, direction, config.Id, payload.Aiming == true)
+	local requestedOrigin = payload.MuzzlePosition
+	-- The rendered pose is smoothed client-side, so during hip/ADS transitions the
+	-- exact visible muzzle lies between both configured endpoints.  Accept that
+	-- point only inside a tight radius around the server-derived weapon pose.
+	local muzzleOrigin = expectedOrigin
+	if MathUtil.IsFiniteVector3(requestedOrigin) and (requestedOrigin - expectedOrigin).Magnitude <= 0.65 then
+		muzzleOrigin = requestedOrigin
+	end
+	local origin = clearOrigin(character, eye, muzzleOrigin)
+	-- Accepted fire always cancels server-owned sprint, even if a modified client
+	-- omitted the matching sprint request.  Damage/rate/ammo validation above is unchanged.
+	if player:GetAttribute("Sprinting") == true then
+		player:SetAttribute("Sprinting", false)
+		applyStance(player)
+	end
+	-- Other players see the streak leave the gun in this player's hands.
+	local visual = visualMuzzle(tool, config) or origin
+
+	state.LastShotAt = now
+	state.ShotIndex += 1
+	state.Ammo -= 1
+	if config.HeatPerShot then
+		state.Heat += config.HeatPerShot
+		if config.OverheatThreshold and state.Heat >= config.OverheatThreshold then
+			state.Heat = config.OverheatThreshold
+			state.OverheatedUntil = now + (config.OverheatLockTime or 1)
+		end
+	end
+	publishState(player, config.Id, tool, state)
+	PlayerStateService.ClearSpawnProtection(player)
+	-- Confirming the round is what releases the client's recoil kick.
+	if typeof(payload.ShotId) == "number" then
+		NetworkService.FireClient(player, "Weapon.Confirmed", { WeaponId = config.Id, ShotId = payload.ShotId })
+	end
+	NetworkService.FireAll("Sound", { Cue = config.SoundCue, Position = visual })
+	local fireDirection = solveFireDirection(character, config, eye, direction, origin)
+	if config.Projectile then
+		ProjectileService.Launch(player, config, origin, fireDirection)
+	else
+		BallisticsService.FireBullet(player, config, origin, fireDirection, state.ShotIndex, payload.Aiming == true, visual)
+	end
+end
+
+local function handleReload(player: Player, payload: any)
+	if typeof(payload) ~= "table" or typeof(payload.WeaponId) ~= "string" then
+		return
+	end
+	if not SecurityService.Consume(player, "weapon.reload", 12, 1) then
+		return
+	end
+	local config = Weapons.Get(payload.WeaponId)
+	local tool = config and equippedTool(player, config.Id)
+	if not config or not tool or not PlayerStateService.IsAlive(player) then
+		return
+	end
+	local state = stateFor(player, config.Id, config)
+	local infinite = config.InfiniteReserve == true
+	if state.Reloading or state.Ammo >= config.MagazineSize or (not infinite and state.Reserve <= 0) then
+		return
+	end
+	state.Reloading = true
+	state.ReloadToken += 1
+	local token = state.ReloadToken
+	publishState(player, config.Id, tool, state)
+	local handle = tool:FindFirstChild("Handle")
+	NetworkService.FireAll("Sound", {
+		Cue = "Weapon.Reload",
+		Position = handle and handle:IsA("BasePart") and handle.Position or Vector3.zero,
+	})
+	task.delay(config.ReloadTime, function()
+		if not player.Parent then
+			return
+		end
+		-- A newer reload, a respawn or a fresh loadout invalidates this one.
+		if playerStates(player)[config.Id] ~= state or state.ReloadToken ~= token then
+			return
+		end
+		local wanted = config.MagazineSize - state.Ammo
+		local amount = infinite and wanted or math.min(wanted, state.Reserve)
+		state.Ammo += amount
+		if not infinite then
+			state.Reserve -= amount
+		end
+		state.Reloading = false
+		publishState(player, config.Id, nil, state)
+	end)
+end
+
+-- Crouching is server-owned so the reduced speed and lowered hitbox are the
+-- same for the shooter and for everyone shooting at them.  Sprint and lean ride
+-- the same rails for the same reason.
+local STANDING_SPEED = 16
+local CROUCH_SPEED = 7.5
+local SPRINT_SPEED = 25
+local CROUCH_HIP_DROP = 1.35
+
+-- One place decides the walk s

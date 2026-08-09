@@ -1,0 +1,216 @@
+1: --!strict
+2: 
+3: local Debris = game:GetService("Debris")
+4: local Players = game:GetService("Players")
+5: local ReplicatedStorage = game:GetService("ReplicatedStorage")
+6: local RunService = game:GetService("RunService")
+7: local TweenService = game:GetService("TweenService")
+8: local Workspace = game:GetService("Workspace")
+9: 
+10: local AssetOrientation = require(ReplicatedStorage.Shared.Config.AssetOrientation)
+11: local Protocol = require(ReplicatedStorage.Shared.NetworkProtocol)
+12: local ViewmodelController = require(script.Parent.ViewmodelController)
+13: 
+14: local player = Players.LocalPlayer
+15: local cosmetic = ReplicatedStorage:WaitForChild(Protocol.Folder):WaitForChild(Protocol.Cosmetic) :: RemoteEvent
+16: local VfxController = {}
+17: 
+18: local function firstBasePart(root: Instance): BasePart?
+19: 	if root:IsA("BasePart") then
+20: 		return root
+21: 	end
+22: 	for _, descendant in ipairs(root:GetDescendants()) do
+23: 		if descendant:IsA("BasePart") then
+24: 			return descendant
+25: 		end
+26: 	end
+27: 	return nil
+28: end
+29: 
+30: local function loose(part: BasePart)
+31: 	part.Anchored = true
+32: 	part.CanCollide = false
+33: 	part.CanTouch = false
+34: 	part.CanQuery = false
+35: end
+36: 
+37: -- Builds the visible round and the rotation that turns its own modelling axis
+38: -- into the direction of flight.  It comes back unparented: the caller owns the
+39: -- flight and, more importantly, owns the moment it is destroyed.
+40: local function projectileModel(assetId: any): (Instance?, CFrame)
+41: 	local templates = ReplicatedStorage:FindFirstChild("AssetTemplates")
+42: 	local source = templates and typeof(assetId) == "string" and templates:FindFirstChild(assetId)
+43: 	if source then
+44: 		local clone = source:Clone()
+45: 		if firstBasePart(clone) then
+46: 			for _, descendant in ipairs(clone:GetDescendants()) do
+47: 				if descendant:IsA("BasePart") then
+48: 					loose(descendant)
+49: 				end
+50: 			end
+51: 			if clone:IsA("BasePart") then
+52: 				loose(clone)
+53: 			end
+54: 			return clone, AssetOrientation.Get(assetId) or CFrame.identity
+55: 		end
+56: 		clone:Destroy()
+57: 	end
+58: 	-- A fallback is still a small 3D projectile while Studio meshes are pending.
+59: 	-- A Roblox cylinder is round about its X axis, so it needs the same quarter
+60: 	-- turn onto -Z that a mesh modelled along X does.
+61: 	local bullet = Instance.new("Part")
+62: 	bullet.Name = "BulletModel"
+63: 	bullet.Shape = Enum.PartType.Cylinder
+64: 	bullet.Size = Vector3.new(0.42, 0.12, 0.12)
+65: 	bullet.Color = Color3.fromRGB(213, 165, 65)
+66: 	bullet.Material = Enum.Material.Metal
+67: 	loose(bullet)
+68: 	return bullet, CFrame.Angles(0, math.rad(90), 0)
+69: end
+70: 
+71: -- How fast the visible round travels.  The shot itself is hitscan and was
+72: -- already resolved on the server, so this is pure decoration: at the weapon's
+73: -- real 870 studs/s it would cross the whole map inside a single frame and never
+74: -- be seen at all.
+75: local PROJECTILE_SPEED = 520
+76: -- The round stops this far short of whatever the shot hit and is destroyed
+77: -- there, so it can never be left standing inside a wall.  The old code parked a
+78: -- static clone at 55% of the flight for 0.09s, which at a 0.096s fire interval
+79: -- meant one was on screen essentially always â€” and on a close-range shot that
+80: -- 55% point is inside the surface.  The mark is what records the hit now.
+81: local PROJECTILE_CLEARANCE = 1.3
+82: local PROJECTILE_MAX_LIFETIME = 1.2
+83: 
+84: local function spawnProjectile(assetId: any, origin: Vector3, finish: Vector3)
+85: 	local offset = finish - origin
+86: 	local distance = offset.Magnitude
+87: 	local travel = distance - PROJECTILE_CLEARANCE
+88: 	if distance < 0.2 or travel < 0.2 then
+89: 		return
+90: 	end
+91: 	local unit = offset / distance
+92: 
+93: 	local model, rotation = projectileModel(assetId)
+94: 	if not model then
+95: 		return
+96: 	end
+97: 
+98: 	local function place(at: Vector3)
+99: 		-- lookAt aims -Z down the flight path; `rotation` brings the mesh's own
+100: 		-- nose onto that -Z, so the tip always leads.
+101: 		local frame = CFrame.lookAt(at, at + unit) * rotation
+102: 		if model:IsA("Model") then
+103: 			model:PivotTo(frame)
+104: 		elseif model:IsA("BasePart") then
+105: 			model.CFrame = frame
+106: 		end
+107: 	end
+108: 
+109: 	place(origin)
+110: 	model.Parent = Workspace
+111: 
+112: 	local elapsed = 0
+113: 	-- Declared with `?` and assigned on the next line: an annotated local with no
+114: 	-- initialiser is nil at runtime whatever the annotation claims.  The callback
+115: 	-- cannot run before Connect returns, so it always sees the assignment.
+116: 	local connection: RBXScriptConnection? = nil
+117: 	local function stop()
+118: 		if connection then
+119: 			connection:Disconnect()
+120: 			connection = nil
+121: 		end
+122: 		model:Destroy()
+123: 	end
+124: 	connection = RunService.RenderStepped:Connect(function(delta: number)
+125: 		-- Anything else clearing the round out from under us (a respawn, a map
+126: 		-- reload) ends the flight rather than leaving the loop running on an
+127: 		-- orphan.
+128: 		if not model.Parent then
+129: 			stop()
+130: 			return
+131: 		end
+132: 		elapsed += delta
+133: 		local covered = elapsed * PROJECTILE_SPEED
+134: 		if covered >= travel or elapsed >= PROJECTILE_MAX_LIFETIME then
+135: 			stop()
+136: 			return
+137: 		end
+138: 		place(origin + unit * covered)
+139: 	end)
+140: end
+141: 
+142: -- Named for the network event, but there is no longer a tracer streak: the
+143: -- glowing Neon line that used to be stretched from the muzzle to the impact
+144: -- point is gone, and the flying round is the whole effect.
+145: local function tracer(payload: any)
+146: 	if typeof(payload) ~= "table" or typeof(payload.Origin) ~= "Vector3" or typeof(payload.End) ~= "Vector3" then
+147: 		return
+148: 	end
+149: 	-- Own shots start at the barrel of the weapon this player can actually see.
+150: 	-- The server's origin is the Tool in the character's hand, which sits below
+151: 	-- and left of where the viewmodel muzzle is drawn.
+152: 	local origin = payload.Origin
+153: 	if payload.Shooter == player then
+154: 		local muzzle = ViewmodelController.GetMuzzlePosition()
+155: 		if muzzle and (payload.End - muzzle).Magnitude > 0.1 then
+156: 			origin = muzzle
+157: 		end
+158: 	end
+159: 	spawnProjectile(payload.ProjectileAssetId, origin, payload.End)
+160: end
+161: 
+162: local function bulletImpact(payload: any)
+163: 	if typeof(payload) ~= "table" or typeof(payload.Position) ~= "Vector3" or typeof(payload.Normal) ~= "Vector3" then
+164: 		return
+165: 	end
+166: 	local mark = Instance.new("Part")
+167: 	mark.Name = "BulletImpactMark"
+168: 	-- A round print, not a square one.  A Roblox cylinder is circular about its
+169: 	-- own X axis, so the quarter turn below swings that axis onto the -Z that
+170: 	-- lookAt has already aimed along the surface normal.
+171: 	mark.Shape = Enum.PartType.Cylinder
+172: 	mark.Material = Enum.Material.SmoothPlastic
+173: 	mark.Color = Color3.fromRGB(31, 28, 23)
+174: 	mark.Size = Vector3.new(0.02, 0.2, 0.2)
+175: 	mark.CFrame = CFrame.lookAt(payload.Position + payload.Normal * 0.01, payload.Position + payload.Normal)
+176: 		* CFrame.Angles(0, math.rad(90), 0)
+177: 	loose(mark)
+178: 	mark.Parent = Workspace
+179: 	Debris:AddItem(mark, 8)
+180: end
+181: 
+182: local function explosion(payload: any)
+183: 	if typeof(payload) ~= "table" or typeof(payload.Position) ~= "Vector3" then
+184: 		return
+185: 	end
+186: 	local flash = Instance.new("Part")
+187: 	flash.Shape = Enum.PartType.Ball
+188: 	flash.Anchored = true
+189: 	flash.CanCollide = false
+190: 	flash.CanQuery = false
+191: 	flash.Material = Enum.Material.Neon
+192: 	flash.Color = Color3.fromRGB(255, 154, 56)
+193: 	flash.Transparency = 0.2
+194: 	flash.Size = Vector3.new(1, 1, 1)
+195: 	flash.Position = payload.Position
+196: 	flash.Parent = Workspace
+197: 	TweenService:Create(flash, TweenInfo.new(0.18), {
+198: 		Size = Vector3.new((payload.Radius or 10) * 2, (payload.Radius or 10) * 2, (payload.Radius or 10) * 2),
+199: 		Transparency = 1,
+200: 	}):Play()
+201: 	Debris:AddItem(flash, 0.2)
+202: end
+203: 
+204: function VfxController.Start()
+205: 	cosmetic.OnClientEvent:Connect(function(effect: string, payload: any)
+206: 		if effect == "Tracer" then
+207: 			tracer(payload)
+208: 		elseif effect == "BulletImpact" then
+209: 			bulletImpact(payload)
+210: 		elseif effect == "Explosion" then
+211: 			explosion(payload)
+212: 		end
+213: 	end)
+214: end
+215: 
+216: return VfxController
