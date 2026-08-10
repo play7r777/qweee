@@ -81,7 +81,7 @@ local function createFpvGui(): ScreenGui
 	return gui
 end
 
-local function endControl(preserveOrientation: boolean)
+local function endControl(cameraCFrame: CFrame?)
 	controlling = false
 	yawAxis = 0
 	pitchAxis = 0
@@ -91,18 +91,25 @@ local function endControl(preserveOrientation: boolean)
 		fpvGui.Enabled = false
 	end
 	local camera = Workspace.CurrentCamera
-	if camera then
-		camera.CameraType = Enum.CameraType.Custom
-		if preserveOrientation and camera.CameraType == Enum.CameraType.Scriptable then
-			local character = player.Character
-			local humanoidRootPart = character and character:FindFirstChild("HumanoidRootPart")
-			if humanoidRootPart then
-				camera.CFrame = CFrame.new(camera.Position, camera.CFrame.LookVector)
-			end
-		end
+	if camera and cameraCFrame then
+		camera.CameraType = Enum.CameraType.Scriptable
+		camera.CFrame = cameraCFrame
 		local humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
 		if humanoid then
 			camera.CameraSubject = humanoid
+			task.delay(0.1, function()
+				if player.Character and player.Character:FindFirstChildOfClass("Humanoid") then
+					camera.CameraType = Enum.CameraType.Custom
+				end
+			end)
+		end
+	else
+		camera.CameraType = Enum.CameraType.Custom
+		if camera then
+			local humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+			if humanoid then
+				camera.CameraSubject = humanoid
+			end
 		end
 	end
 end
@@ -110,18 +117,18 @@ end
 function DroneController.Start()
 	fpvGui = createFpvGui()
 	cosmetic.OnClientEvent:Connect(function(effect: string, payload: any)
-		if effect == "Drone.Started" and typeof(payload) == "table" and typeof(payload.Drone) == "Instance" and payload.Drone:IsA("Model") then
-			drone = payload.Drone :: Model
-			controlling = true
-			yawAxis = 0
-			pitchAxis = 0
-			if fpvGui then fpvGui.Enabled = true end
-			local camera = Workspace.CurrentCamera
-			if camera then camera.CameraType = Enum.CameraType.Scriptable end
-		elseif effect == "Drone.Ended" then
-			endControl()
-		end
-	end)
+			if effect == "Drone.Started" and typeof(payload) == "table" and typeof(payload.Drone) == "Instance" and payload.Drone:IsA("Model") then
+				drone = payload.Drone :: Model
+				controlling = true
+				yawAxis = 0
+				pitchAxis = 0
+				if fpvGui then fpvGui.Enabled = true end
+				local camera = Workspace.CurrentCamera
+				if camera then camera.CameraType = Enum.CameraType.Scriptable end
+			elseif effect == "Drone.Ended" then
+						endControl(typeof(payload) == "table" and payload.CameraCFrame or nil) -- Use drone's CFrame for camera orientation
+					end
+		end)
 
 	UserInputService.InputChanged:Connect(function(input, processed)
 		if not controlling or processed or input.UserInputType ~= Enum.UserInputType.MouseMovement then
@@ -134,7 +141,7 @@ function DroneController.Start()
 		if processed then return end
 		if input.KeyCode == Enum.KeyCode.F then
 			if controlling then
-				request:FireServer(Protocol.DroneToggle, {})
+				request:FireServer(Protocol.DroneToggle, { PreserveOrientation = true })
 			else
 				request:FireServer(Protocol.DroneToggle, {})
 			end

@@ -69,7 +69,7 @@ local function stopControlling(session: Session, parked: boolean)
 	session.Controls = { Thrust = 0, Pitch = 0, Yaw = 0 }
 	session.HoldAltitude = session.Core.Position.Y
 	restorePlayer(session.Owner)
-	NetworkService.FireClient(session.Owner, "Drone.Ended", { Parked = parked })
+	NetworkService.FireClient(session.Owner, "Drone.Ended", { Parked = parked, CameraCFrame = session.Core.CFrame })
 end
 
 -- Hands the pilot a fresh drone `RestockDelay` seconds after losing one.  The
