@@ -278,6 +278,10 @@ return AssetLibrary
 local rotations: { [string]: Vector3 } = {
 	-- +90 yaw swings the muzzle end (+X) round onto -Z.
 	weapon_ak74_01 = Vector3.new(0, 90, 0),
+	-- Meshy source weapons share the AK's measured +X muzzle axis.
+	weapon_ar15_meshy_01 = Vector3.new(0, 90, 0),
+	weapon_glock17_meshy_01 = Vector3.new(0, 90, 0),
+	weapon_longrange_meshy_01 = Vector3.new(0, 90, 0),
 	-- -90 pitch drops the tip (+Y) onto -Z.
 	bullet_556_01 = Vector3.new(-90, 0, 0),
 }
@@ -370,13 +374,40 @@ return table.freeze(AudioConfig)
           <Properties>
             <string name="Name">DroneConfig</string>
             <string name="Source"><![CDATA[--!strict
--- Game-scale FPV tuning; an approximation, not a certified 1:1 simulation.
+-- Game-scale server-authoritative FPV tuning; an approximation, not a certified simulation.
 return table.freeze({
- LaunchDistance=4, ControlRange=420, ToggleCooldown=5, InputRate=24, Lifetime=180, RestockDelay=5,
- LookSensitivity=0.0032, PitchLimit=72, MaxSpeed=78, ReverseSpeed=34, Acceleration=95, Braking=130,
- SurfaceClearance=0.45, SlideDamping=0.86, ImpactDetonateSpeed=0, ArmGracePeriod=0.65,
- Gravity=72, LinearDrag=0.34, HoverThrottle=0.48, PitchRate=360, RollRate=420, YawRate=260, MaxVerticalSpeed=72,
- Health=35, ExplosionDamage=130, ExplosionRadius=14,
+	LaunchDistance = 4,
+	LaunchHeight = 2.5,
+	ControlRange = 420,
+	SpawnCooldown = 5,
+	InputRate = 24,
+	Lifetime = 180,
+	RestockDelay = 5,
+	ArmGracePeriod = 0.65,
+	HullRadius = 0.55,
+	CollisionEpsilon = 0.04,
+	SlideDamping = 0.25,
+	Gravity = 72,
+	ForwardAcceleration = 58,
+	HoverResponse = 5.5,
+	VerticalDamping = 3.2,
+	LinearDrag = 0.34,
+	AngularResponse = 12,
+	PitchRate = 150,
+	YawRate = 125,
+	RollStabilization = 9,
+	MaxRollRate = 190,
+	MaxAcceleration = 105,
+	MaxSpeed = 90,
+	MaxVerticalSpeed = 42,
+	MaxStepDistance = 12,
+	FallenHeightMargin = 18,
+	CameraSmoothing = 18,
+	MouseRateSensitivity = 0.045,
+	MouseStickDecay = 10,
+	Health = 35,
+	ExplosionDamage = 130,
+	ExplosionRadius = 14,
 })
 ]]></string>
           </Properties>
@@ -599,12 +630,25 @@ local defaultPose = table.freeze({
 local weaponPoses = table.freeze({
 	AK74 = table.freeze({
 		Hip = CFrame.new(0.37, -0.54, -1.95),
-		Aim = CFrame.new(-0.08, -0.30, -2),
+		Aim = CFrame.new(0, -0.30, -2),
+		AimFineTune = Vector3.new(0.018, 0.012, 0),
 		Sprint = CFrame.new(0.28, -0.86, -1.8),
 		HipAngles = Vector3.new(-1.5, 2.5, 1.5),
 		AimAngles = Vector3.new(0, 0, 0),
 		SprintAngles = Vector3.new(-16, 26, 11),
 		TargetLength = 1.90,
+	}),
+	AR15 = table.freeze({
+		Hip = CFrame.new(0.37, -0.54, -1.95), Aim = CFrame.new(0, -0.30, -2), AimFineTune = Vector3.new(0.018, 0.012, 0),
+		Sprint = CFrame.new(0.28, -0.86, -1.8), HipAngles = Vector3.new(-1.5, 2.5, 1.5), AimAngles = Vector3.new(0, 0, 0), SprintAngles = Vector3.new(-16, 26, 11), TargetLength = 1.90,
+	}),
+	GLOCK17_MESHY = table.freeze({
+		Hip = CFrame.new(0.31, -0.60, -1.95), Aim = CFrame.new(0, -0.24, -2), AimFineTune = Vector3.zero,
+		Sprint = CFrame.new(0.44, -0.86, -1.8), HipAngles = Vector3.new(-1.5, 2.5, 1.5), AimAngles = Vector3.new(0, 0, 0), SprintAngles = Vector3.new(-16, 26, 11), TargetLength = 1.35,
+	}),
+	LONGRANGE = table.freeze({
+		Hip = CFrame.new(0.37, -0.54, -1.95), Aim = CFrame.new(0, -0.30, -2), AimFineTune = Vector3.new(0.018, 0.012, 0),
+		Sprint = CFrame.new(0.28, -0.86, -1.8), HipAngles = Vector3.new(-1.5, 2.5, 1.5), AimAngles = Vector3.new(0, 0, 0), SprintAngles = Vector3.new(-16, 26, 11), TargetLength = 2.05,
 	}),
 })
 
@@ -617,6 +661,7 @@ local ViewmodelConfig = {
 	AimAngles = defaultPose.AimAngles,
 	SprintAngles = defaultPose.SprintAngles,
 	TargetLength = defaultPose.TargetLength,
+	AimFineTune = Vector3.zero,
 	WeaponPoses = weaponPoses,
 	-- Wide on purpose.  A Studio mesh import arrives at whatever scale the
 	-- exporter used, and the old 0.3..1 range could only ever shrink one — a
@@ -656,6 +701,8 @@ export type WeaponConfig = {
 	Category: "Rifle" | "Pistol" | "Sniper" | "LMG" | "Rocket",
 	AssetId: string,
 	ProjectileAssetId: string,
+	BulletVisualDiameter: number?,
+	BulletVisualLength: number?,
 	MuzzleOffset: Vector3,
 	SoundCue: string,
 	Damage: number,
@@ -699,7 +746,7 @@ local INFINITE_RESERVE = true
 local configurations: { [string]: WeaponConfig } = {
 	AK74 = {
 		Id = "AK74", DisplayName = "AK-74", Category = "Rifle", Damage = 32, HeadshotMultiplier = 2.1,
-		AssetId = "weapon_ak74_01", ProjectileAssetId = "bullet_556_01", MuzzleOffset = Vector3.new(0, 0, -2.55), SoundCue = "Weapon.AK74",
+		AssetId = "weapon_ak74_01", ProjectileAssetId = "bullet_556_01", BulletVisualDiameter = 0.065, BulletVisualLength = 0.34, MuzzleOffset = Vector3.new(0, 0, -2.55), SoundCue = "Weapon.AK74",
 		FireInterval = 0.096, MagazineSize = 30, ReserveAmmo = 120, InfiniteReserve = INFINITE_RESERVE, ReloadTime = 2.45,
 		MuzzleVelocity = 870, Gravity = Vector3.new(0, -85, 0), MaxDistance = 820,
 		DamageFalloffStart = 180, DamageFalloffEnd = 680, MinimumDamageMultiplier = 0.58,
@@ -741,16 +788,38 @@ local configurations: { [string]: WeaponConfig } = {
 		RecoilPattern = recoil({ Vector2.new(0, 3.2) }),
 		Automatic = false, Suppression = 0.65,
 	},
-	RPK = {
-		Id = "RPK", DisplayName = "RPK", Category = "LMG", Damage = 34, HeadshotMultiplier = 2.05,
-		AssetId = "weapon_rpk_01", ProjectileAssetId = "bullet_762_01", MuzzleOffset = Vector3.new(0, 0, -3.15), SoundCue = "Weapon.RPK",
-		FireInterval = 0.105, MagazineSize = 75, ReserveAmmo = 150, InfiniteReserve = INFINITE_RESERVE, ReloadTime = 4.1,
-		MuzzleVelocity = 850, Gravity = Vector3.new(0, -88, 0), MaxDistance = 820,
-		DamageFalloffStart = 170, DamageFalloffEnd = 670, MinimumDamageMultiplier = 0.57,
-		BaseSpread = 0.34, MovingSpread = 1.35, JumpingSpread = 2.7,
-		RecoilVertical = 1.22, RecoilHorizontal = 0.62,
-		RecoilPattern = recoil({ Vector2.new(0, 1.12), Vector2.new(-0.28, 1.20), Vector2.new(0.32, 1.30), Vector2.new(-0.42, 1.42), Vector2.new(0.48, 1.55), Vector2.new(-0.52, 1.70), Vector2.new(0.55, 1.88), Vector2.new(-0.45, 2.04) }),
-		Automatic = true, Suppression = 0.42, HeatPerShot = 5, CoolingRate = 20, OverheatThreshold = 100, OverheatLockTime = 2.2,
+	AR15 = {
+		Id = "AR15", DisplayName = "AR-15", Category = "Rifle", Damage = 32, HeadshotMultiplier = 2.1,
+		AssetId = "weapon_ar15_meshy_01", ProjectileAssetId = "bullet_556_01", BulletVisualDiameter = 0.065, BulletVisualLength = 0.34, MuzzleOffset = Vector3.new(0, 0, -2.55), SoundCue = "Weapon.AR15",
+		FireInterval = 0.096, MagazineSize = 30, ReserveAmmo = 120, InfiniteReserve = INFINITE_RESERVE, ReloadTime = 2.45,
+		MuzzleVelocity = 870, Gravity = Vector3.new(0, -85, 0), MaxDistance = 820,
+		DamageFalloffStart = 180, DamageFalloffEnd = 680, MinimumDamageMultiplier = 0.58,
+		BaseSpread = 0.25, MovingSpread = 1.05, JumpingSpread = 2.25,
+		RecoilVertical = 1.05, RecoilHorizontal = 0.46,
+		RecoilPattern = recoil({ Vector2.new(0, 1.0), Vector2.new(-0.22, 1.08), Vector2.new(0.16, 1.17), Vector2.new(-0.30, 1.23), Vector2.new(0.34, 1.30), Vector2.new(-0.16, 1.38), Vector2.new(0.42, 1.48), Vector2.new(-0.38, 1.55) }),
+		Automatic = true, Suppression = 0.22,
+	},
+	GLOCK17_MESHY = {
+		Id = "GLOCK17_MESHY", DisplayName = "Glock 17 (Meshy)", Category = "Pistol", Damage = 23, HeadshotMultiplier = 2.0,
+		AssetId = "weapon_glock17_meshy_01", ProjectileAssetId = "bullet_9mm_01", MuzzleOffset = Vector3.new(0, 0, -1.25), SoundCue = "Weapon.GLOCK17",
+		FireInterval = 0.15, MagazineSize = 17, ReserveAmmo = 68, InfiniteReserve = INFINITE_RESERVE, ReloadTime = 1.6,
+		MuzzleVelocity = 430, Gravity = Vector3.new(0, -95, 0), MaxDistance = 280,
+		DamageFalloffStart = 60, DamageFalloffEnd = 210, MinimumDamageMultiplier = 0.62,
+		BaseSpread = 0.42, MovingSpread = 0.90, JumpingSpread = 1.80,
+		RecoilVertical = 0.62, RecoilHorizontal = 0.22,
+		RecoilPattern = recoil({ Vector2.new(0, 0.65), Vector2.new(-0.12, 0.72), Vector2.new(0.15, 0.78), Vector2.new(-0.08, 0.86) }),
+		Automatic = false, Suppression = 0.08,
+	},
+	LONGRANGE = {
+		Id = "LONGRANGE", DisplayName = "Long Range Rifle", Category = "Sniper", Damage = 96, HeadshotMultiplier = 2.25,
+		AssetId = "weapon_longrange_meshy_01", ProjectileAssetId = "bullet_762_01", MuzzleOffset = Vector3.new(0, 0, -3.70), SoundCue = "Weapon.M24",
+		FireInterval = 1.15, MagazineSize = 5, ReserveAmmo = 25, InfiniteReserve = INFINITE_RESERVE, ReloadTime = 2.95,
+		MuzzleVelocity = 1180, Gravity = Vector3.new(0, -72, 0), MaxDistance = 1450,
+		DamageFalloffStart = 500, DamageFalloffEnd = 1250, MinimumDamageMultiplier = 0.78,
+		BaseSpread = 0.04, MovingSpread = 1.55, JumpingSpread = 3.2,
+		RecoilVertical = 3.1, RecoilHorizontal = 0.22,
+		RecoilPattern = recoil({ Vector2.new(0, 3.2) }),
+		Automatic = false, Suppression = 0.65,
 	},
 	RPG7 = {
 		Id = "RPG7", DisplayName = "RPG-7", Category = "Rocket", Damage = 0, HeadshotMultiplier = 1,
@@ -775,7 +844,7 @@ function Weapons.All(): { [string]: WeaponConfig }
 end
 
 function Weapons.DefaultLoadout(): { string }
-	return { "AK74", "M4A1", "GLOCK17", "M24", "RPK", "RPG7" }
+	return { "AK74", "M4A1", "GLOCK17", "M24", "AR15", "GLOCK17_MESHY", "LONGRANGE", "RPG7" }
 end
 
 return table.freeze(Weapons)
@@ -815,6 +884,7 @@ local NetworkProtocol = {
 	C4Place = "C4.Place",
 	C4Detonate = "C4.Detonate",
 	MinePlace = "Mine.Place",
+	DroneToggle = "Drone.Toggle",
 	DroneLaunch = "Drone.Launch",
 	DroneExit = "Drone.Exit",
 	DroneInput = "Drone.Input",
@@ -954,6 +1024,29 @@ local ForestBuilder = require(script.Parent.ForestBuilder)
 local TrenchBuilder = require(script.Parent.TrenchBuilder)
 
 local ArenaService = {}
+
+-- Old Studio places can contain Roblox's default centre SpawnLocation outside
+-- the Rojo-managed map. Keep it enabled as a fallback spawn, but remove only
+-- its visible white marker; SpawnService still moves characters to team spawns.
+local function hideLegacyCenterSpawn()
+	for _, instance in ipairs(Workspace:GetDescendants()) do
+		if instance:IsA("SpawnLocation") then
+			local flatPosition = Vector2.new(instance.Position.X, instance.Position.Z)
+			if flatPosition.Magnitude <= 16 then
+				instance.Transparency = 1
+				instance.CanCollide = false
+				instance.CanQuery = false
+				instance.CanTouch = false
+				instance.CastShadow = false
+				for _, visual in ipairs(instance:GetDescendants()) do
+					if visual:IsA("Decal") or visual:IsA("Texture") then
+						visual.Transparency = 1
+					end
+				end
+			end
+		end
+	end
+end
 
 local function tag(instance: Instance, tags: { string })
 	for _, value in ipairs(tags) do
@@ -1098,6 +1191,7 @@ local function buildWorldBounds(map: Instance)
 end
 
 function ArenaService.Build()
+	hideLegacyCenterSpawn()
 	local previous = Workspace:FindFirstChild("Map")
 	if previous then
 		previous:Destroy()
@@ -1265,6 +1359,9 @@ function BallisticsService.FireBullet(
 		End = position,
 		Color = config.Category == "Sniper" and Color3.fromRGB(248, 215, 111) or Color3.fromRGB(255, 174, 80),
 		ProjectileAssetId = config.ProjectileAssetId,
+		BulletVisualDiameter = config.BulletVisualDiameter,
+		BulletVisualLength = config.BulletVisualLength,
+		WeaponId = config.Id,
 		Shooter = player,
 	})
 	if not hitResult then
@@ -1686,25 +1783,30 @@ local Workspace = game:GetService("Workspace")
 local DroneConfig = require(ReplicatedStorage.Shared.Config.DroneConfig)
 local Protocol = require(ReplicatedStorage.Shared.NetworkProtocol)
 
--- `Yaw` and `Pitch` are absolute look angles in radians, not steering rates: the
--- client owns where the mouse is pointing and the server mirrors it, so a lost
--- input packet can never leave the drone facing somewhere the pilot is not.
-type Controls = { Throttle: number, Yaw: number, Pitch: number }
+-- Normalized pilot axes only cross the remote boundary. The server integrates
+-- attitude, angular inertia, local thrust, drag and gravity.
+type Controls = { Thrust: number, Pitch: number, Yaw: number }
 type Session = {
 	Model: Model,
 	Core: BasePart,
 	Owner: Player,
 	Orientation: CFrame,
-	Speed: number,
+	Velocity: Vector3,
+	AngularVelocity: Vector3,
 	Controls: Controls,
+	PreviousPosition: Vector3,
+	HoldAltitude: number,
 	Age: number,
 	Controlling: boolean,
 	Parked: boolean,
+	Terminating: boolean,
 }
 
 local DroneService = {}
 local sessions: { [Player]: Session } = {}
-local lastToggleAt: { [Player]: number } = {}
+local destroyedAt: { [Player]: number } = {}
+local nextSpawnAt: { [Player]: number } = {}
+local toggleBusy: { [Player]: boolean } = {}
 local SecurityService
 local PlayerStateService
 local ExplosionService
@@ -1736,9 +1838,10 @@ local function stopControlling(session: Session, parked: boolean)
 	end
 	session.Controlling = false
 	session.Parked = parked
-	session.Speed = 0
-	-- Keep the orientation the pilot let go of; only the throttle is zeroed.
-	session.Controls = { Throttle = 0, Yaw = session.Controls.Yaw, Pitch = session.Controls.Pitch }
+	session.Velocity = Vector3.zero
+	session.AngularVelocity = Vector3.zero
+	session.Controls = { Thrust = 0, Pitch = 0, Yaw = 0 }
+	session.HoldAltitude = session.Core.Position.Y
 	restorePlayer(session.Owner)
 	NetworkService.FireClient(session.Owner, "Drone.Ended", { Parked = parked })
 end
@@ -1760,10 +1863,16 @@ local function scheduleRestock(player: Player)
 end
 
 local function destroySession(session: Session, attacker: Player?, explode: boolean)
-	if sessions[session.Owner] ~= session then
+	if session.Terminating or sessions[session.Owner] ~= session then
 		return
 	end
+	session.Terminating = true
 	sessions[session.Owner] = nil
+	local destroyed = os.clock()
+	destroyedAt[session.Owner] = destroyed
+	nextSpawnAt[session.Owner] = destroyed + DroneConfig.SpawnCooldown
+	session.Owner:SetAttribute("DroneDestroyedAt", destroyed)
+	session.Owner:SetAttribute("DroneNextSpawnAt", nextSpawnAt[session.Owner])
 	if session.Controlling then
 		restorePlayer(session.Owner)
 		NetworkService.FireClient(session.Owner, "Drone.Ended", { Destroyed = true })
@@ -1794,9 +1903,14 @@ local function createDrone(player: Player): Session?
 	core.Material = Enum.Material.Metal
 	core.Anchored = true
 	core.CanCollide = false
-	core.CanTouch = false
+	core.CanTouch = true
 	core.CanQuery = true
-	core.CFrame = CFrame.lookAt(root.Position + root.CFrame.LookVector * DroneConfig.LaunchDistance + Vector3.new(0, 2, 0), root.Position + root.CFrame.LookVector * 10)
+	local spawnPosition = root.Position + root.CFrame.LookVector * DroneConfig.LaunchDistance + Vector3.new(0, DroneConfig.LaunchHeight, 0)
+	local ground = Workspace:Raycast(spawnPosition, Vector3.new(0, -DroneConfig.LaunchHeight * 2, 0))
+	if ground then
+		spawnPosition = Vector3.new(spawnPosition.X, math.max(spawnPosition.Y, ground.Position.Y + DroneConfig.HullRadius + DroneConfig.CollisionEpsilon), spawnPosition.Z)
+	end
+	core.CFrame = CFrame.lookAt(spawnPosition, spawnPosition + root.CFrame.LookVector)
 	core.Parent = model
 	for _, offset in ipairs({ Vector3.new(0.75, 0, 0.75), Vector3.new(-0.75, 0, 0.75), Vector3.new(0.75, 0, -0.75), Vector3.new(-0.75, 0, -0.75) }) do
 		local arm = Instance.new("Part")
@@ -1814,20 +1928,20 @@ local function createDrone(player: Player): Session?
 	model.PrimaryPart = core
 	model.Parent = droneFolder()
 	CollectionService:AddTag(model, "FPVDrone")
-	-- Seed the look angles from the launch heading so the very first frame — the
-	-- one before any input packet lands — already points where the pilot was
-	-- facing, instead of snapping when the mouse first moves.
-	local pitch, yaw = core.CFrame:ToEulerAnglesYXZ()
 	return {
 		Model = model,
 		Core = core,
 		Owner = player,
 		Orientation = core.CFrame.Rotation,
-		Speed = 0,
-		Controls = { Throttle = 0, Yaw = yaw, Pitch = pitch },
+		Velocity = Vector3.zero,
+		AngularVelocity = Vector3.zero,
+		Controls = { Thrust = 0, Pitch = 0, Yaw = 0 },
+		PreviousPosition = core.Position,
+		HoldAltitude = core.Position.Y,
 		Age = 0,
 		Controlling = true,
 		Parked = false,
+		Terminating = false,
 	}
 end
 
@@ -1845,32 +1959,37 @@ local function beginControl(session: Session)
 end
 
 local function launchOrReenter(player: Player)
-	if not PlayerStateService.IsAlive(player) or not SecurityService.Consume(player, "drone.launch", 2, 1) then
-		return
-	end
-	if os.clock() - (lastToggleAt[player] or -math.huge) < DroneConfig.ToggleCooldown then
-		return
-	end
+	if toggleBusy[player] or not PlayerStateService.IsAlive(player) then return end
+	toggleBusy[player] = true
 	local existing = sessions[player]
-	if existing then
-		if existing.Controlling or not existing.Core.Parent then
-			return
-		end
-		lastToggleAt[player] = os.clock()
-		beginControl(existing)
+	if existing and existing.Model.Parent and existing.Core.Parent and not existing.Terminating then
+		-- A live session is re-used immediately; no spawn, charge, or cooldown.
+		if existing.Controlling then stopControlling(existing, true) else beginControl(existing) end
+		toggleBusy[player] = nil
 		return
 	end
-	if (player:GetAttribute("DroneCharges") or 0) <= 0 then
+	if existing then
+		-- Atomically finalize stale state instead of orphaning a partial session.
+		destroySession(existing, player, true)
+	end
+	if os.clock() < (nextSpawnAt[player] or -math.huge) then
+		NetworkService.FireClient(player, "Drone.State", { DestroyedAt = destroyedAt[player] or 0, NextSpawnAt = nextSpawnAt[player] or 0 })
+		toggleBusy[player] = nil
+		return
+	end
+	if not SecurityService.Consume(player, "drone.launch", 2, 1) or (player:GetAttribute("DroneCharges") or 0) <= 0 then
+		toggleBusy[player] = nil
 		return
 	end
 	local session = createDrone(player)
-	if not session then
-		return
-	end
+	if not session then toggleBusy[player] = nil return end
 	sessions[player] = session
-	player:SetAttribute("DroneCharges", 0)
-	lastToggleAt[player] = os.clock()
+	session.Core.Touched:Connect(function(otherPart)
+		if not otherPart:IsDescendantOf(session.Model) and session.Age >= DroneConfig.ArmGracePeriod then destroySession(session, player, true) end
+	end)
+	player:SetAttribute("DroneCharges", math.max(0, (player:GetAttribute("DroneCharges") or 1) - 1))
 	beginControl(session)
+	toggleBusy[player] = nil
 end
 
 local function exitControl(player: Player)
@@ -1890,14 +2009,13 @@ local function input(player: Player, payload: any)
 	if not SecurityService.ValidateTimestamp(payload.Timestamp, 1.0) then
 		return
 	end
-	local throttle = SecurityService.ValidateUnitInterval(payload.Throttle)
-	local yaw = SecurityService.ValidateAngle(payload.Yaw)
-	local pitch = SecurityService.ValidateAngle(payload.Pitch)
-	if not throttle or not yaw or not pitch then
+	local thrust = SecurityService.ValidateUnitInterval(payload.Thrust)
+	local pitch = SecurityService.ValidateUnitInterval(payload.Pitch)
+	local yaw = SecurityService.ValidateUnitInterval(payload.Yaw)
+	if thrust == nil or pitch == nil or yaw == nil then
 		return
 	end
-	local limit = math.rad(DroneConfig.PitchLimit)
-	session.Controls = { Throttle = throttle, Yaw = yaw, Pitch = math.clamp(pitch, -limit, limit) }
+	session.Controls = { Thrust = thrust, Pitch = pitch, Yaw = yaw }
 end
 
 -- The pilot's own kill switch.  A drone that has settled against the ground used
@@ -1926,63 +2044,73 @@ function DroneService.HitByBullet(instance: Instance, attacker: Player): boolean
 	return false
 end
 
--- Everything the drone must not collide with: itself, and the pilot's body,
--- which is standing right next to it at launch.
+-- The hull may ignore only itself; players and every world part remain collidable.
 local function flightParams(session: Session): RaycastParams
 	local parameters = RaycastParams.new()
 	parameters.FilterType = Enum.RaycastFilterType.Exclude
-	parameters.FilterDescendantsInstances = session.Age < DroneConfig.ArmGracePeriod and { session.Owner.Character :: any, session.Model } or { session.Model }
+	parameters.FilterDescendantsInstances = { session.Model }
 	parameters.IgnoreWater = true
 	return parameters
 end
 
--- Moves the hull by `displacement`, skimming along whatever it runs into rather
--- than stopping dead.  The old code zeroed the speed and re-pinned the drone to
--- the same contact point every frame, which is what made it look frozen and
--- unrecoverable as soon as it touched the ground.
---
--- Also reports the sharpest closing speed of the frame — only the component
--- driven straight into a surface counts, so grazing along a wall stays cheap
--- while flying nose-first into one does not.
-local function sweep(session: Session, displacement: Vector3, parameters: RaycastParams): (Vector3, number)
-	local position = session.Core.Position
-	local remaining = displacement
-	local impact = 0
-	for _ = 1, 2 do
-		if remaining.Magnitude < 1e-4 then
-			break
-		end
-		local hit = Workspace:Raycast(position, remaining, parameters)
-		if not hit then
-			position += remaining
-			break
-		end
-		impact = math.max(impact, math.abs(session.Speed) * math.abs(remaining.Unit:Dot(hit.Normal)))
-		local travelled = (hit.Position - position).Magnitude
-		position = hit.Position + hit.Normal * DroneConfig.SurfaceClearance
-		-- Whatever is left of this frame's motion continues along the surface, so
-		-- the drone slides across the ground instead of sticking to it.
-		local leftover = remaining.Unit * math.max(0, remaining.Magnitude - travelled)
-		remaining = (leftover - hit.Normal * leftover:Dot(hit.Normal)) * DroneConfig.SlideDamping
-		session.Speed *= DroneConfig.SlideDamping
-	end
-
-	-- A purely horizontal sweep never sees the floor directly underneath, so hold
-	-- the hull off it explicitly.  Without this a low pass ends up inside terrain
-	-- and the next forward ray starts from solid ground.
-	local ground = Workspace:Raycast(position, Vector3.new(0, -DroneConfig.SurfaceClearance, 0), parameters)
-	if ground then
-		position = ground.Position + Vector3.new(0, DroneConfig.SurfaceClearance, 0)
-	end
-	return position, impact
+local function isFiniteNumber(value: number): boolean
+	return value == value and value > -math.huge and value < math.huge
 end
 
+local function isFiniteVector(value: Vector3): boolean
+	return isFiniteNumber(value.X) and isFiniteNumber(value.Y) and isFiniteNumber(value.Z)
+end
+
+local function isFiniteCFrame(value: CFrame): boolean
+	local components = { value:GetComponents() }
+	for _, component in ipairs(components) do
+		if not isFiniteNumber(component) then
+			return false
+		end
+	end
+	return true
+end
+
+-- Sweep exactly from the stored previous position to the candidate position.
+-- During grace the hull rolls back to radius + epsilon and loses inward velocity.
+local function sweep(session: Session, candidate: Vector3, parameters: RaycastParams): (Vector3, boolean)
+	local origin = session.PreviousPosition
+	local displacement = candidate - origin
+	if displacement.Magnitude < 1e-4 then
+		return origin, false
+	end
+	local hit = Workspace:Spherecast(origin, DroneConfig.HullRadius, displacement, parameters)
+	if not hit then
+		return candidate, false
+	end
+	local safePosition = hit.Position + hit.Normal * (DroneConfig.HullRadius + DroneConfig.CollisionEpsilon)
+	if session.Age >= DroneConfig.ArmGracePeriod then
+		return safePosition, true
+	end
+	local inwardSpeed = session.Velocity:Dot(hit.Normal)
+	if inwardSpeed < 0 then
+		session.Velocity -= hit.Normal * inwardSpeed
+	end
+	session.Velocity *= DroneConfig.SlideDamping
+	return safePosition, false
+end
+
+local function clampMagnitude(value: Vector3, maximum: number): Vector3
+	return value.Magnitude > maximum and value.Unit * maximum or value
+end
+
+local function clampVelocity(velocity: Vector3): Vector3
+	local vertical = math.clamp(velocity.Y, -DroneConfig.MaxVerticalSpeed, DroneConfig.MaxVerticalSpeed)
+	local horizontal = clampMagnitude(Vector3.new(velocity.X, 0, velocity.Z), DroneConfig.MaxSpeed)
+	return horizontal + Vector3.new(0, vertical, 0)
+end
 function DroneService.Init(networkService, securityService, playerStateService, explosionService)
 	NetworkService = networkService
 	SecurityService = securityService
 	PlayerStateService = playerStateService
 	ExplosionService = explosionService
-	NetworkService.Bind(Protocol.DroneLaunch, launchOrReenter)
+	NetworkService.Bind(Protocol.DroneToggle, launchOrReenter)
+NetworkService.Bind(Protocol.DroneLaunch, launchOrReenter)
 	NetworkService.Bind(Protocol.DroneExit, exitControl)
 	NetworkService.Bind(Protocol.DroneInput, input)
 	NetworkService.Bind(Protocol.DroneDetonate, detonate)
@@ -1997,7 +2125,9 @@ function DroneService.Init(networkService, securityService, playerStateService, 
 			end
 		end
 		restockToken[player] = nil
-		lastToggleAt[player] = nil
+		destroyedAt[player] = nil
+	nextSpawnAt[player] = nil
+	toggleBusy[player] = nil
 	end)
 	RunService.Heartbeat:Connect(function(deltaTime)
 		for _, session in pairs(sessions) do
@@ -2022,31 +2152,52 @@ function DroneService.Init(networkService, securityService, playerStateService, 
 				continue
 			end
 
-			-- Orientation is the pilot's look angle, applied outright.  Yaw about
-			-- world up then pitch about the drone's own right keeps the horizon
-			-- level, exactly like the first-person camera it mirrors.
-			session.Orientation = CFrame.fromEulerAnglesYXZ(session.Controls.Pitch, session.Controls.Yaw, 0)
-
-			local throttle = session.Controls.Throttle
-			if throttle > 0 then
-				session.Speed = math.min(session.Speed + throttle * DroneConfig.Acceleration * deltaTime, DroneConfig.MaxSpeed)
-			elseif throttle < 0 then
-				session.Speed = math.max(session.Speed + throttle * DroneConfig.Acceleration * deltaTime, -DroneConfig.ReverseSpeed)
-			else
-				-- Releasing both keys brings it to a hover rather than coasting.
-				local decay = DroneConfig.Braking * deltaTime
-				session.Speed = session.Speed > 0 and math.max(0, session.Speed - decay) or math.min(0, session.Speed + decay)
+			local currentPose = session.Core.CFrame
+			if not isFiniteCFrame(currentPose) or not isFiniteVector(session.Velocity) or not isFiniteVector(session.AngularVelocity) then
+				destroySession(session, session.Owner, true)
+				continue
 			end
+			session.PreviousPosition = currentPose.Position
 
-			local displacement = session.Orientation.LookVector * session.Speed * deltaTime
-			local position, impact = sweep(session, displacement, flightParams(session))
-			-- `PivotTo` rather than assigning `Core.CFrame`: the rotors are separate
-			-- anchored parts, so only a pivot move carries them along.
+			-- Mouse requests smooth pitch/yaw rates. Roll has no pilot axis: the
+			-- server drives local up toward world up with a bounded corrective rate.
+			local rollError = math.asin(math.clamp(session.Orientation.RightVector.Y, -1, 1))
+			local rollRate = math.clamp(-rollError * DroneConfig.RollStabilization, -math.rad(DroneConfig.MaxRollRate), math.rad(DroneConfig.MaxRollRate))
+			local targetRates = Vector3.new(
+				math.rad(DroneConfig.PitchRate) * session.Controls.Pitch,
+				math.rad(DroneConfig.YawRate) * session.Controls.Yaw,
+				rollRate
+			)
+			local angularAlpha = 1 - math.exp(-DroneConfig.AngularResponse * deltaTime)
+			session.AngularVelocity = session.AngularVelocity:Lerp(targetRates, angularAlpha)
+			local rotation = session.AngularVelocity * deltaTime
+			session.Orientation *= CFrame.fromEulerAnglesXYZ(rotation.X, rotation.Y, rotation.Z)
+
+			-- W/S thrust follows the full 3D look vector, including Y. Hover fades during thrust.
+		local thrustAmount = session.Controls.Thrust
+		local forwardThrust = session.Orientation.LookVector * (thrustAmount * DroneConfig.ForwardAcceleration)
+		local altitudeError = session.HoldAltitude - session.PreviousPosition.Y
+		local hoverWeight = 1 - math.abs(thrustAmount)
+		local hoverCorrection = (altitudeError * DroneConfig.HoverResponse - session.Velocity.Y * DroneConfig.VerticalDamping) * hoverWeight
+		local acceleration = forwardThrust + Vector3.new(0, hoverCorrection, 0)
+			acceleration -= session.Velocity * DroneConfig.LinearDrag
+			acceleration = clampMagnitude(acceleration, DroneConfig.MaxAcceleration)
+			session.Velocity = clampVelocity(session.Velocity + acceleration * deltaTime)
+
+			local candidate = session.PreviousPosition + session.Velocity * deltaTime
+			local step = candidate - session.PreviousPosition
+			if not isFiniteVector(candidate) or step.Magnitude > DroneConfig.MaxStepDistance or candidate.Y <= Workspace.FallenPartsDestroyHeight + DroneConfig.FallenHeightMargin then
+				destroySession(session, session.Owner, true)
+				continue
+			end
+			local position, touched = sweep(session, candidate, flightParams(session))
+			if not isFiniteVector(position) then
+				destroySession(session, session.Owner, true)
+				continue
+			end
 			session.Model:PivotTo(CFrame.new(position) * session.Orientation)
-			if session.Age >= DroneConfig.ArmGracePeriod and impact >= DroneConfig.ImpactDetonateSpeed then
-				-- Driven nose-first into something at strike speed.  Pivoting first
-				-- means the blast is centred on the contact point, not last frame's
-				-- position out in the open.
+			session.PreviousPosition = position
+			if touched then
 				destroySession(session, session.Owner, true)
 			end
 		end
@@ -2091,14 +2242,14 @@ end
 function ExplosionService.Explode(position: Vector3, maximumDamage: number, radius: number, attacker: Player?, source: string, options: { AllowSelfDamage: boolean? }?)
 	NetworkService.FireAll("Explosion", { Position = position, Radius = radius, Source = source })
 	NetworkService.FireAll("Sound", { Cue = "Explosion." .. source, Position = position })
-	local seen: { [Model]: boolean } = {}
+	local seen: { [Humanoid]: boolean } = {}
 	for _, part in ipairs(Workspace:GetPartBoundsInRadius(position, radius)) do
 		local model = part:FindFirstAncestorOfClass("Model")
-		if model and not seen[model] then
-			seen[model] = true
+		if model then
 			local humanoid = model:FindFirstChildOfClass("Humanoid")
 			local root = model:FindFirstChild("HumanoidRootPart")
-			if humanoid and root and root:IsA("BasePart") and hasLineOfSight(position, model, root) then
+			if humanoid and not seen[humanoid] and root and root:IsA("BasePart") and hasLineOfSight(position, model, root) then
+				seen[humanoid] = true
 				local distance = (root.Position - position).Magnitude
 				local damage = maximumDamage * math.clamp(1 - distance / radius, 0, 1) ^ 1.45
 				DamageService.ApplyDamage({
@@ -3633,7 +3784,7 @@ end
 -- Muzzle in front of the eye means it can poke through a wall the player is
 -- pressed against.  If the short hop from eye to muzzle is blocked, fire from
 -- the eye instead so nobody shoots through cover.
-local function clearOrigin(character: Model, eye: Vector3, origin: Vector3): Vector3
+local function clearOrigin(character: Model, eye: Vector3, origin: Vector3): Vector3?
 	local offset = origin - eye
 	if offset.Magnitude < 0.05 then
 		return eye
@@ -3643,7 +3794,7 @@ local function clearOrigin(character: Model, eye: Vector3, origin: Vector3): Vec
 	parameters.FilterDescendantsInstances = { character }
 	parameters.IgnoreWater = true
 	local blocked = Workspace:Raycast(eye, offset, parameters)
-	return blocked and eye or origin
+	return blocked and nil or origin
 end
 
 local function giveLoadout(player: Player)
@@ -3735,7 +3886,8 @@ local function handleFire(player: Player, payload: any)
 	local character = player.Character
 	local tool = equippedTool(player, config.Id)
 	local direction = SecurityService.ValidateDirection(payload.Direction)
-	if not character or not tool or not direction then
+	local cameraDirection = SecurityService.ValidateDirection(payload.CameraDirection)
+	if not character or not tool or not direction or not cameraDirection then
 		reject(player, config.Id, payload.ShotId)
 		return
 	end
@@ -3764,7 +3916,7 @@ local function handleFire(player: Player, payload: any)
 	if MathUtil.IsFiniteVector3(payload.CameraPosition) and (payload.CameraPosition - eye).Magnitude <= 8 then
 		eye = payload.CameraPosition
 	end
-	local expectedOrigin = fireOrigin(eye, direction, config.Id, payload.Aiming == true)
+	local expectedOrigin = fireOrigin(eye, cameraDirection, config.Id, payload.Aiming == true)
 	local requestedOrigin = payload.MuzzlePosition
 	-- The rendered pose is smoothed client-side, so during hip/ADS transitions the
 	-- exact visible muzzle lies between both configured endpoints.  Accept that
@@ -3774,6 +3926,15 @@ local function handleFire(player: Player, payload: any)
 		muzzleOrigin = requestedOrigin
 	end
 	local origin = clearOrigin(character, eye, muzzleOrigin)
+	if not origin then
+		reject(player, config.Id, payload.ShotId)
+		return
+	end
+	local trustedDirection = solveFireDirection(character, config, eye, cameraDirection, origin)
+	if direction:Dot(trustedDirection) < math.cos(math.rad(2.5)) then
+		reject(player, config.Id, payload.ShotId)
+		return
+	end
 	-- Accepted fire always cancels server-owned sprint, even if a modified client
 	-- omitted the matching sprint request.  Damage/rate/ammo validation above is unchanged.
 	if player:GetAttribute("Sprinting") == true then
@@ -3800,7 +3961,7 @@ local function handleFire(player: Player, payload: any)
 		NetworkService.FireClient(player, "Weapon.Confirmed", { WeaponId = config.Id, ShotId = payload.ShotId })
 	end
 	NetworkService.FireAll("Sound", { Cue = config.SoundCue, Position = visual })
-	local fireDirection = solveFireDirection(character, config, eye, direction, origin)
+	local fireDirection = trustedDirection
 	if config.Projectile then
 		ProjectileService.Launch(player, config, origin, fireDirection)
 	else
@@ -4208,7 +4369,7 @@ end
 
 function CameraController.Start()
 	enforceFirstPerson()
-	player.CharacterAdded:Connect(function()
+	player.CharacterAdded:Connect(function(character)
 		enforceFirstPerson()
 		crouchOffset = 0
 		leanOffset = 0
@@ -4290,21 +4451,17 @@ function CameraController.Start()
 		end
 		camera.CFrame = camera.CFrame * CFrame.Angles(0, 0, pendingRoll)
 	end)
+
 end
 
 return CameraController
-]]></string>
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          ]]></string>
             </Properties>
           </Item>
           <Item class="ModuleScript" referent="48">
             <Properties>
               <string name="Name">DroneController</string>
               <string name="Source"><![CDATA[--!strict
-
--- FPV control surface: the mouse *is* the drone's camera, and W/S are the only
--- movement inputs.  Look angles are tracked locally and applied to the camera on
--- the frame they are read, so aiming never waits on a round trip; the same
--- absolute angles are sent to the server, which mirrors them onto the hull.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -4323,23 +4480,79 @@ local cosmetic = network:WaitForChild(Protocol.Cosmetic) :: RemoteEvent
 local DroneController = {}
 local drone: Model? = nil
 local controlling = false
-local yaw = 0
-local pitch = 0
+local yawAxis = 0
+local pitchAxis = 0
 local lastSent = 0
-local smoothPose: CFrame? = nil
+local smoothRotation: CFrame? = nil
+local fpvGui: ScreenGui? = nil
 
-local PITCH_LIMIT = math.rad(DroneConfig.PitchLimit)
+local function axis(positive: Enum.KeyCode, negative: Enum.KeyCode): number
+	return (UserInputService:IsKeyDown(positive) and 1 or 0) - (UserInputService:IsKeyDown(negative) and 1 or 0)
+end
 
-local function throttle(): number
-	local forward = UserInputService:IsKeyDown(Enum.KeyCode.W) and 1 or 0
-	local backward = UserInputService:IsKeyDown(Enum.KeyCode.S) and 1 or 0
-	return forward - backward
+local function thrust(): number
+	return axis(Enum.KeyCode.W, Enum.KeyCode.S)
+end
+
+local function addBlock(parent: Instance, name: string, position: UDim2, size: UDim2, color: Color3, transparency: number)
+	local block = Instance.new("Frame")
+	block.Name = name
+	block.AnchorPoint = Vector2.new(0.5, 0.5)
+	block.Position = position
+	block.Size = size
+	block.BorderSizePixel = 0
+	block.BackgroundColor3 = color
+	block.BackgroundTransparency = transparency
+	block.Parent = parent
+end
+
+local function createFpvGui(): ScreenGui
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "DroneFpv"
+	gui.IgnoreGuiInset = true
+	gui.ResetOnSpawn = false
+	gui.DisplayOrder = 20
+	gui.Enabled = false
+	gui.Parent = player:WaitForChild("PlayerGui")
+
+	local overlay = Instance.new("Frame")
+	overlay.Name = "AnalogOverlay"
+	overlay.Size = UDim2.fromScale(1, 1)
+	overlay.BackgroundTransparency = 1
+	overlay.Parent = gui
+	for y = 0, 1, 1 / 72 do
+		addBlock(overlay, "Scanline", UDim2.fromScale(0.5, y), UDim2.new(1, 0, 0, 1), Color3.new(0, 0, 0), 0.86)
+	end
+	for i = 1, 36 do
+		local x = ((i * 47) % 101) / 100
+		local y = ((i * 73) % 97) / 96
+		local light = i % 3 == 0
+		addBlock(overlay, "Static", UDim2.fromScale(x, y), UDim2.fromOffset(light and 2 or 1, 1), light and Color3.new(1, 1, 1) or Color3.new(0, 0, 0), 0.78)
+	end
+	addBlock(overlay, "TopVignette", UDim2.fromScale(0.5, 0.015), UDim2.new(1, 0, 0.03, 0), Color3.new(0, 0, 0), 0.35)
+	addBlock(overlay, "BottomVignette", UDim2.fromScale(0.5, 0.985), UDim2.new(1, 0, 0.03, 0), Color3.new(0, 0, 0), 0.35)
+	addBlock(overlay, "LeftVignette", UDim2.fromScale(0.01, 0.5), UDim2.new(0.02, 0, 1, 0), Color3.new(0, 0, 0), 0.4)
+	addBlock(overlay, "RightVignette", UDim2.fromScale(0.99, 0.5), UDim2.new(0.02, 0, 1, 0), Color3.new(0, 0, 0), 0.4)
+
+	local silhouette = Instance.new("Frame")
+	silhouette.Name = "CentralAirframe"
+	silhouette.Size = UDim2.fromScale(1, 1)
+	silhouette.BackgroundTransparency = 1
+	silhouette.Parent = gui
+	addBlock(silhouette, "HorizontalBody", UDim2.fromScale(0.5, 0.83), UDim2.fromScale(0.34, 0.035), Color3.fromRGB(18, 20, 17), 0.08)
+	addBlock(silhouette, "VerticalStem", UDim2.fromScale(0.5, 0.925), UDim2.fromScale(0.055, 0.18), Color3.fromRGB(18, 20, 17), 0.04)
+	return gui
 end
 
 local function endControl()
 	controlling = false
-	smoothPose = nil
+	yawAxis = 0
+	pitchAxis = 0
+	smoothRotation = nil
 	drone = nil
+	if fpvGui then
+		fpvGui.Enabled = false
+	end
 	local camera = Workspace.CurrentCamera
 	if camera then
 		camera.CameraType = Enum.CameraType.Custom
@@ -4350,28 +4563,17 @@ local function endControl()
 	end
 end
 
--- Picking the look angles back up from the hull means re-entering a parked drone
--- keeps facing wherever it was left, with no snap on the first mouse movement.
-local function adoptOrientation(core: BasePart)
-	local x, y = core.CFrame:ToEulerAnglesYXZ()
-	pitch = math.clamp(x, -PITCH_LIMIT, PITCH_LIMIT)
-	yaw = y
-end
-
 function DroneController.Start()
+	fpvGui = createFpvGui()
 	cosmetic.OnClientEvent:Connect(function(effect: string, payload: any)
 		if effect == "Drone.Started" and typeof(payload) == "table" and typeof(payload.Drone) == "Instance" and payload.Drone:IsA("Model") then
-			local model = payload.Drone :: Model
-			drone = model
+			drone = payload.Drone :: Model
 			controlling = true
-			local core = model.PrimaryPart
-			if core then
-				adoptOrientation(core)
-			end
+			yawAxis = 0
+			pitchAxis = 0
+			if fpvGui then fpvGui.Enabled = true end
 			local camera = Workspace.CurrentCamera
-			if camera then
-				camera.CameraType = Enum.CameraType.Scriptable
-			end
+			if camera then camera.CameraType = Enum.CameraType.Scriptable end
 		elseif effect == "Drone.Ended" then
 			endControl()
 		end
@@ -4381,51 +4583,43 @@ function DroneController.Start()
 		if not controlling or processed or input.UserInputType ~= Enum.UserInputType.MouseMovement then
 			return
 		end
-		-- Same sign convention as the first-person camera: moving the mouse right
-		-- turns right, moving it forward pitches the nose up.  Yaw is wrapped so a
-		-- long session of spinning cannot drift it out of the server's accepted
-		-- angle range.
-		yaw = (yaw - input.Delta.X * DroneConfig.LookSensitivity + math.pi) % (math.pi * 2) - math.pi
-		pitch = math.clamp(pitch - input.Delta.Y * DroneConfig.LookSensitivity, -PITCH_LIMIT, PITCH_LIMIT)
+		yawAxis = math.clamp(yawAxis - input.Delta.X * DroneConfig.MouseRateSensitivity, -1, 1)
+		pitchAxis = math.clamp(pitchAxis - input.Delta.Y * DroneConfig.MouseRateSensitivity, -1, 1)
 	end)
-
 	UserInputService.InputBegan:Connect(function(input, processed)
-		if processed then
-			return
-		end
-		-- F launches and parks; Q and E are the lean keys now.
+		if processed then return end
 		if input.KeyCode == Enum.KeyCode.F then
 			if controlling then
-				request:FireServer(Protocol.DroneExit, {})
+				request:FireServer(Protocol.DroneToggle, {})
 			else
-				request:FireServer(Protocol.DroneLaunch, {})
+				request:FireServer(Protocol.DroneToggle, {})
 			end
 		elseif input.KeyCode == Enum.KeyCode.X then
-			-- Works while flying and after parking, so a drone resting on the
-			-- ground is never stranded.
 			request:FireServer(Protocol.DroneDetonate, {})
 		end
 	end)
 
-	RunService.RenderStepped:Connect(function()
-		if not controlling or not drone or not drone.Parent then
-			return
-		end
+	RunService.RenderStepped:Connect(function(deltaTime)
+		if not controlling or not drone or not drone.Parent then return end
 		local core = drone.PrimaryPart
 		local camera = Workspace.CurrentCamera
 		if core and camera then
-			-- Position follows the replicated hull, orientation follows the mouse
-			-- directly, so the view never lags a network tick behind the aim.
-			local target = core.CFrame * CFrame.new(0, 0.16, -0.32)
-			smoothPose = (smoothPose or target):Lerp(target, 0.24)
-			camera.CFrame = smoothPose
+			local cameraMount = core.CFrame * CFrame.new(0, 0.16, -0.32)
+			local targetRotation = cameraMount.Rotation
+			local alpha = 1 - math.exp(-DroneConfig.CameraSmoothing * deltaTime)
+			smoothRotation = (smoothRotation or targetRotation):Lerp(targetRotation, alpha)
+			-- Position is hard-locked to the rendered Core; only orientation is smoothed.
+			camera.CFrame = CFrame.new(cameraMount.Position) * smoothRotation.Rotation
 		end
+		local decay = math.exp(-DroneConfig.MouseStickDecay * deltaTime)
+		yawAxis *= decay
+		pitchAxis *= decay
 		if os.clock() - lastSent >= 1 / DroneConfig.InputRate then
 			lastSent = os.clock()
 			request:FireServer(Protocol.DroneInput, {
-				Throttle = throttle(),
-				Yaw = yaw,
-				Pitch = pitch,
+				Thrust = thrust(),
+				Pitch = pitchAxis,
+				Yaw = yawAxis,
 				Timestamp = Workspace:GetServerTimeNow(),
 			})
 		end
@@ -4830,11 +5024,15 @@ end
 -- Builds the visible round and the rotation that turns its own modelling axis
 -- into the direction of flight.  It comes back unparented: the caller owns the
 -- flight and, more importantly, owns the moment it is destroyed.
-local function projectileModel(assetId: any): (Instance?, CFrame)
+local function projectileModel(assetId: any, diameter: any, length: any): (Instance?, CFrame)
 	local templates = ReplicatedStorage:FindFirstChild("AssetTemplates")
 	local source = templates and typeof(assetId) == "string" and templates:FindFirstChild(assetId)
 	if source then
 		local clone = source:Clone()
+		if typeof(diameter) == "number" and typeof(length) == "number" then
+			local visualPart = clone:IsA("BasePart") and clone or firstBasePart(clone)
+			if visualPart and visualPart:IsA("BasePart") then visualPart.Size = Vector3.new(diameter, length, diameter) end
+		end
 		if firstBasePart(clone) then
 			for _, descendant in ipairs(clone:GetDescendants()) do
 				if descendant:IsA("BasePart") then
@@ -4874,7 +5072,7 @@ local PROJECTILE_SPEED = 520
 local PROJECTILE_CLEARANCE = 1.3
 local PROJECTILE_MAX_LIFETIME = 1.2
 
-local function spawnProjectile(assetId: any, origin: Vector3, finish: Vector3)
+local function spawnProjectile(assetId: any, origin: Vector3, finish: Vector3, diameter: any, length: any)
 	local offset = finish - origin
 	local distance = offset.Magnitude
 	local travel = distance - PROJECTILE_CLEARANCE
@@ -4883,7 +5081,7 @@ local function spawnProjectile(assetId: any, origin: Vector3, finish: Vector3)
 	end
 	local unit = offset / distance
 
-	local model, rotation = projectileModel(assetId)
+	local model, rotation = projectileModel(assetId, diameter, length)
 	if not model then
 		return
 	end
@@ -4949,7 +5147,7 @@ local function tracer(payload: any)
 			origin = muzzle
 		end
 	end
-	spawnProjectile(payload.ProjectileAssetId, origin, payload.End)
+	spawnProjectile(payload.ProjectileAssetId, origin, payload.End, payload.BulletVisualDiameter, payload.BulletVisualLength)
 end
 
 local function bulletImpact(payload: any)
@@ -5044,6 +5242,7 @@ local arms: Model? = nil
 local pivotRotation = CFrame.identity
 -- Muzzle position in the scaled model's own pivot space.
 local muzzleLocal = Vector3.zero
+local sightLocal = Vector3.zero
 local poseCFrame = CFrame.identity
 local posed = false
 
@@ -5181,6 +5380,13 @@ local function createViewmodel(tool: Tool)
 	local muzzle = root:FindFirstChild("Muzzle")
 	muzzleLocal = muzzle and muzzle:IsA("Attachment") and muzzle.Position or Vector3.zero
 
+	local sight = copy:FindFirstChild("Aim", true) or copy:FindFirstChild("Sight", true)
+	if sight and sight:IsA("Attachment") then
+		sightLocal = root.CFrame:PointToObjectSpace(sight.WorldPosition)
+	else
+		sightLocal = muzzleLocal
+	end
+
 	copy.Parent = Workspace.CurrentCamera
 	sourceTool = tool
 	viewmodel = copy
@@ -5283,6 +5489,14 @@ function ViewmodelController.Start()
 		end
 
 		local target = desiredPose()
+		if ClientState.Aiming then
+			local weaponId = sourceTool and sourceTool:GetAttribute("WeaponId")
+			local weaponPose = ViewmodelConfig.GetPose(typeof(weaponId) == "string" and weaponId or nil)
+			local fineTune = weaponPose.AimFineTune or ViewmodelConfig.AimFineTune
+			-- Horizontal-only correction keeps the configured ADS height unchanged.
+			local sightOffsetFromBore = sightLocal.X - muzzleLocal.X
+			target = CFrame.new(-sightOffsetFromBore + fineTune.X, 0, 0) * target
+		end
 		if posed then
 			poseCFrame = poseCFrame:Lerp(target, math.min(1, deltaTime * ViewmodelConfig.PoseSmoothing))
 		else
@@ -5369,6 +5583,20 @@ end
 -- "fired" — a round went out.  "wait" — cannot fire *yet* (reloading, or the
 -- rate gate has not opened); the caller should keep the trigger held and try
 -- again.  "stop" — nothing to shoot with at all, end the burst.
+local function centralAim(camera: Camera, maxDistance: number): (Vector3?, Vector3?)
+	local viewport = camera.ViewportSize
+	local centerRay = camera:ViewportPointToRay(viewport.X * 0.5, viewport.Y * 0.5)
+	local rayDirection = centerRay.Direction
+	if rayDirection.Magnitude < 1e-5 then return nil end
+	rayDirection = rayDirection.Unit
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { player.Character, camera }
+	params.IgnoreWater = true
+	local hit = Workspace:Raycast(centerRay.Origin, rayDirection * maxDistance, params)
+	return hit and hit.Position or centerRay.Origin + rayDirection * maxDistance, rayDirection
+end
+
 local function requestShot(): string
 	local config = equippedConfig()
 	local camera = Workspace.CurrentCamera
@@ -5396,17 +5624,23 @@ local function requestShot(): string
 			pendingShots[id] = nil
 		end
 	end
+	local muzzlePosition = ViewmodelController.GetMuzzlePosition()
+	local aimPoint, cameraDirection = centralAim(camera, config.MaxDistance)
+	if not muzzlePosition or not aimPoint or not cameraDirection then return "stop" end
+	if (aimPoint - muzzlePosition).Magnitude < 1e-5 then return "stop" end
 	request:FireServer(Protocol.WeaponFire, {
 		WeaponId = config.Id,
 		ShotId = shotId,
 		-- The server rebuilds the muzzle from the camera and this flag, so the
 		-- origin cannot be pushed around by the hand animation.
 		Aiming = aiming,
-		Direction = camera.CFrame.LookVector,
+		Direction = (aimPoint - muzzlePosition).Unit,
+		CameraDirection = cameraDirection,
 		CameraPosition = camera.CFrame.Position,
+		AimPoint = aimPoint,
 		-- The server accepts this only inside the tightly bounded shared pose.
 		-- It preserves the exact smoothed barrel location during ADS transitions.
-		MuzzlePosition = ViewmodelController.GetMuzzlePosition(),
+		MuzzlePosition = muzzlePosition,
 		Timestamp = Workspace:GetServerTimeNow(),
 	})
 	return "fired"

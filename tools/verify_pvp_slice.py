@@ -20,8 +20,9 @@ def require(condition: bool, message: str) -> None:
 
 def main() -> None:
     weapons = read("src/shared/Config/Weapons.luau")
-    weapon_ids = re.findall(r'^\s*(AK74|M4A1|GLOCK17|M24|RPK|RPG7)\s*=\s*{', weapons, re.M)
-    require(set(weapon_ids) == {"AK74", "M4A1", "GLOCK17", "M24", "RPK", "RPG7"}, "weapon inventory is incomplete")
+    expected_weapons = {"AK74", "M4A1", "GLOCK17", "M24", "AR15", "GLOCK17_MESHY", "LONGRANGE", "RPG7"}
+    weapon_ids = re.findall(r'^\s*([A-Z][A-Z0-9_]*)\s*=\s*{', weapons, re.M)
+    require(set(weapon_ids) == expected_weapons, "weapon inventory is incomplete")
 
     protocol = read("src/shared/NetworkProtocol.luau")
     server = "\n".join(path.read_text(encoding="utf-8") for path in (ROOT / "src/server/Services").glob("*.luau"))

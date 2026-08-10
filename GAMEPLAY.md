@@ -21,8 +21,9 @@ playable with correctly sized fallback structures.
 | X | Detonate FPV drone |
 | F | Launch / park FPV drone |
 
-The initial loadout includes AK-74, M4A1, Glock 17, M24, RPK and RPG-7. Each
-tool's ammo, reserve and LMG heat are server-controlled replicated attributes.
+The initial loadout includes AK-74, M4A1, Glock 17, M24, AR-15, Meshy Glock 17,
+Long Range Rifle and RPG-7. Each tool's ammo and reserve are server-controlled
+replicated attributes.
 
 ## Authority model
 

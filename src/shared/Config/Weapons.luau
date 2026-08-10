@@ -93,16 +93,38 @@ local configurations: { [string]: WeaponConfig } = {
 		RecoilPattern = recoil({ Vector2.new(0, 3.2) }),
 		Automatic = false, Suppression = 0.65,
 	},
-	RPK = {
-		Id = "RPK", DisplayName = "RPK", Category = "LMG", Damage = 34, HeadshotMultiplier = 2.05,
-		AssetId = "weapon_rpk_01", ProjectileAssetId = "bullet_762_01", MuzzleOffset = Vector3.new(0, 0, -3.15), SoundCue = "Weapon.RPK",
-		FireInterval = 0.105, MagazineSize = 75, ReserveAmmo = 150, InfiniteReserve = INFINITE_RESERVE, ReloadTime = 4.1,
-		MuzzleVelocity = 850, Gravity = Vector3.new(0, -88, 0), MaxDistance = 820,
-		DamageFalloffStart = 170, DamageFalloffEnd = 670, MinimumDamageMultiplier = 0.57,
-		BaseSpread = 0.34, MovingSpread = 1.35, JumpingSpread = 2.7,
-		RecoilVertical = 1.22, RecoilHorizontal = 0.62,
-		RecoilPattern = recoil({ Vector2.new(0, 1.12), Vector2.new(-0.28, 1.20), Vector2.new(0.32, 1.30), Vector2.new(-0.42, 1.42), Vector2.new(0.48, 1.55), Vector2.new(-0.52, 1.70), Vector2.new(0.55, 1.88), Vector2.new(-0.45, 2.04) }),
-		Automatic = true, Suppression = 0.42, HeatPerShot = 5, CoolingRate = 20, OverheatThreshold = 100, OverheatLockTime = 2.2,
+	AR15 = {
+		Id = "AR15", DisplayName = "AR-15", Category = "Rifle", Damage = 32, HeadshotMultiplier = 2.1,
+		AssetId = "weapon_ar15_meshy_01", ProjectileAssetId = "bullet_556_01", BulletVisualDiameter = 0.065, BulletVisualLength = 0.34, MuzzleOffset = Vector3.new(0, 0, -2.55), SoundCue = "Weapon.AR15",
+		FireInterval = 0.096, MagazineSize = 30, ReserveAmmo = 120, InfiniteReserve = INFINITE_RESERVE, ReloadTime = 2.45,
+		MuzzleVelocity = 870, Gravity = Vector3.new(0, -85, 0), MaxDistance = 820,
+		DamageFalloffStart = 180, DamageFalloffEnd = 680, MinimumDamageMultiplier = 0.58,
+		BaseSpread = 0.25, MovingSpread = 1.05, JumpingSpread = 2.25,
+		RecoilVertical = 1.05, RecoilHorizontal = 0.46,
+		RecoilPattern = recoil({ Vector2.new(0, 1.0), Vector2.new(-0.22, 1.08), Vector2.new(0.16, 1.17), Vector2.new(-0.30, 1.23), Vector2.new(0.34, 1.30), Vector2.new(-0.16, 1.38), Vector2.new(0.42, 1.48), Vector2.new(-0.38, 1.55) }),
+		Automatic = true, Suppression = 0.22,
+	},
+	GLOCK17_MESHY = {
+		Id = "GLOCK17_MESHY", DisplayName = "Glock 17 (Meshy)", Category = "Pistol", Damage = 23, HeadshotMultiplier = 2.0,
+		AssetId = "weapon_glock17_meshy_01", ProjectileAssetId = "bullet_9mm_01", MuzzleOffset = Vector3.new(0, 0, -1.25), SoundCue = "Weapon.GLOCK17",
+		FireInterval = 0.15, MagazineSize = 17, ReserveAmmo = 68, InfiniteReserve = INFINITE_RESERVE, ReloadTime = 1.6,
+		MuzzleVelocity = 430, Gravity = Vector3.new(0, -95, 0), MaxDistance = 280,
+		DamageFalloffStart = 60, DamageFalloffEnd = 210, MinimumDamageMultiplier = 0.62,
+		BaseSpread = 0.42, MovingSpread = 0.90, JumpingSpread = 1.80,
+		RecoilVertical = 0.62, RecoilHorizontal = 0.22,
+		RecoilPattern = recoil({ Vector2.new(0, 0.65), Vector2.new(-0.12, 0.72), Vector2.new(0.15, 0.78), Vector2.new(-0.08, 0.86) }),
+		Automatic = false, Suppression = 0.08,
+	},
+	LONGRANGE = {
+		Id = "LONGRANGE", DisplayName = "Long Range Rifle", Category = "Sniper", Damage = 96, HeadshotMultiplier = 2.25,
+		AssetId = "weapon_longrange_meshy_01", ProjectileAssetId = "bullet_762_01", MuzzleOffset = Vector3.new(0, 0, -3.70), SoundCue = "Weapon.M24",
+		FireInterval = 1.15, MagazineSize = 5, ReserveAmmo = 25, InfiniteReserve = INFINITE_RESERVE, ReloadTime = 2.95,
+		MuzzleVelocity = 1180, Gravity = Vector3.new(0, -72, 0), MaxDistance = 1450,
+		DamageFalloffStart = 500, DamageFalloffEnd = 1250, MinimumDamageMultiplier = 0.78,
+		BaseSpread = 0.04, MovingSpread = 1.55, JumpingSpread = 3.2,
+		RecoilVertical = 3.1, RecoilHorizontal = 0.22,
+		RecoilPattern = recoil({ Vector2.new(0, 3.2) }),
+		Automatic = false, Suppression = 0.65,
 	},
 	RPG7 = {
 		Id = "RPG7", DisplayName = "RPG-7", Category = "Rocket", Damage = 0, HeadshotMultiplier = 1,
@@ -127,7 +149,7 @@ function Weapons.All(): { [string]: WeaponConfig }
 end
 
 function Weapons.DefaultLoadout(): { string }
-	return { "AK74", "M4A1", "GLOCK17", "M24", "RPK", "RPG7" }
+	return { "AK74", "M4A1", "GLOCK17", "M24", "AR15", "GLOCK17_MESHY", "LONGRANGE", "RPG7" }
 end
 
 return table.freeze(Weapons)

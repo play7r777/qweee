@@ -32,11 +32,10 @@ not active gameplay instances.
 
 ## Meshes that carry their own texture
 
-Most models share `frontline_atlas.png`. Two do not: `weapon_ak74_01` and
-`bullet_556_01` are high-poly generated meshes with a baked texture each
-(`weapon_ak74_01.png`, `bullet_556_01.png`), referenced from their own MTL.
-Import them exactly like the rest — the file name is what Studio names the
-MeshPart, and these are already named after their asset id.
+Most models share `frontline_atlas.png`. The AK, 5.56 round, and three Meshy
+weapons carry dedicated PNG textures referenced from their own MTL files.
+Import each OBJ with its same-named MTL and PNG — the file name is what Studio
+uses for the MeshPart and matches the configured asset id.
 
 They are also modelled on different axes from the low-poly set: the AK runs
 along X with the muzzle at +X, the round along Y with the tip at +Y, while the

@@ -17,7 +17,7 @@ EXPECTED = {
     "utility_pole_01", "dead_tree_01", "burned_car_01", "fence_segment_01",
     "forest_pine_01",
     "weapon_ak74_01", "weapon_m4a1_01", "weapon_glock17_01", "weapon_m24_01",
-    "weapon_rpk_01", "weapon_rpg7_01",
+    "weapon_ar15_meshy_01", "weapon_glock17_meshy_01", "weapon_longrange_meshy_01", "weapon_rpg7_01",
     "bullet_556_01", "bullet_762_01", "bullet_9mm_01", "rocket_rpg7_01",
 }
 
@@ -51,8 +51,12 @@ def main() -> None:
             fail(f"{asset_id}: OBJ has no UVs")
         if not re.search(r"^f\s+", obj, re.MULTILINE):
             fail(f"{asset_id}: OBJ has no faces")
-        if "frontline_atlas.png" not in mtl:
-            fail(f"{asset_id}: MTL does not reference the shared texture")
+        texture_match = re.search(r"^map_Kd\s+(.+)$", mtl, re.MULTILINE)
+        if not texture_match:
+            fail(f"{asset_id}: MTL does not reference a texture")
+        texture_path = MODELS / texture_match.group(1).strip()
+        if not texture_path.is_file():
+            fail(f"{asset_id}: referenced texture is missing: {texture_path.name}")
         print(f"OK {asset_id}")
     print(f"Validated {len(EXPECTED)} OBJ/MTL assets and the shared atlas.")
 

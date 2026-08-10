@@ -37,6 +37,18 @@ local weaponPoses = table.freeze({
 		SprintAngles = Vector3.new(-16, 26, 11),
 		TargetLength = 1.90,
 	}),
+	AR15 = table.freeze({
+		Hip = CFrame.new(0.37, -0.54, -1.95), Aim = CFrame.new(0, -0.30, -2), AimFineTune = Vector3.new(0.018, 0.012, 0),
+		Sprint = CFrame.new(0.28, -0.86, -1.8), HipAngles = Vector3.new(-1.5, 2.5, 1.5), AimAngles = Vector3.new(0, 0, 0), SprintAngles = Vector3.new(-16, 26, 11), TargetLength = 1.90,
+	}),
+	GLOCK17_MESHY = table.freeze({
+		Hip = CFrame.new(0.31, -0.60, -1.95), Aim = CFrame.new(0, -0.24, -2), AimFineTune = Vector3.zero,
+		Sprint = CFrame.new(0.44, -0.86, -1.8), HipAngles = Vector3.new(-1.5, 2.5, 1.5), AimAngles = Vector3.new(0, 0, 0), SprintAngles = Vector3.new(-16, 26, 11), TargetLength = 1.35,
+	}),
+	LONGRANGE = table.freeze({
+		Hip = CFrame.new(0.37, -0.54, -1.95), Aim = CFrame.new(0, -0.30, -2), AimFineTune = Vector3.new(0.018, 0.012, 0),
+		Sprint = CFrame.new(0.28, -0.86, -1.8), HipAngles = Vector3.new(-1.5, 2.5, 1.5), AimAngles = Vector3.new(0, 0, 0), SprintAngles = Vector3.new(-16, 26, 11), TargetLength = 2.05,
+	}),
 })
 
 local ViewmodelConfig = {

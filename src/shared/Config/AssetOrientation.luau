@@ -22,6 +22,10 @@
 local rotations: { [string]: Vector3 } = {
 	-- +90 yaw swings the muzzle end (+X) round onto -Z.
 	weapon_ak74_01 = Vector3.new(0, 90, 0),
+	-- Meshy source weapons share the AK's measured +X muzzle axis.
+	weapon_ar15_meshy_01 = Vector3.new(0, 90, 0),
+	weapon_glock17_meshy_01 = Vector3.new(0, 90, 0),
+	weapon_longrange_meshy_01 = Vector3.new(0, 90, 0),
 	-- -90 pitch drops the tip (+Y) onto -Z.
 	bullet_556_01 = Vector3.new(-90, 0, 0),
 }
