@@ -1,0 +1,1335 @@
+===== src/shared/Config/ViewmodelConfig.luau =====
+--!strict
+
+-- Where the weapon lives relative to the camera.
+--
+-- The viewmodel is anchored *by its muzzle*, not by its grip: the client places
+-- the gun so that the muzzle tip lands exactly on `Hip`/`Aim` below, and the
+-- server derives the bullet's origin from the same offset.  That is what makes
+-- the two agree.  The old code welded the origin to the Tool in the character's
+-- hand, which swings sideways under the strafe animation and lags a replication
+-- tick behind, so shots left the gun from the left or the right instead of the
+-- barrel.  A camera-space muzzle cannot drift, because nothing animates it.
+--
+-- Anchoring by the muzzle also means an imported mesh of any size or proportion
+-- ends up framed the same way; `TargetLength` normalises how much gun you see.
+
+local defaultPose = table.freeze({
+	Hip = CFrame.new(0.31, -0.60, -1.95),
+	Aim = CFrame.new(0, -0.24, -2),
+	Sprint = CFrame.new(0.44, -0.86, -1.8),
+	HipAngles = Vector3.new(-1.5, 2.5, 1.5),
+	AimAngles = Vector3.new(0, 0, 0),
+	SprintAngles = Vector3.new(-16, 26, 11),
+	TargetLength = 1.75,
+})
+
+-- Asset-dependent framing lives here rather than in controller code.  The AK is
+-- 8.6% larger; hip is right/up, sprint is left, and ADS is left/down so the
+-- imported model's rear/front sight line can be calibrated against screen centre.
+local weaponPoses = table.freeze({
+	AK74 = table.freeze({
+		Hip = CFrame.new(0.37, -0.54, -1.95),
+		Aim = CFrame.new(0, -0.30, -2),
+		AimFineTune = Vector3.new(0, 0, 0),
+		Sprint = CFrame.new(0.28, -0.86, -1.8),
+		HipAngles = Vector3.new(-1.5, 2.5, 1.5),
+		AimAngles = Vector3.new(0, 0, 0),
+		SprintAngles = Vector3.new(-16, 26, 11),
+		TargetLength = 1.90,
+	}),
+})
+
+local ViewmodelConfig = {
+	-- Defaults remain available to code that does not have a weapon id.
+	Hip = defaultPose.Hip,
+	Aim = defaultPose.Aim,
+	Sprint = defaultPose.Sprint,
+	HipAngles = defaultPose.HipAngles,
+	AimAngles = defaultPose.AimAngles,
+	SprintAngles = defaultPose.SprintAngles,
+	TargetLength = defaultPose.TargetLength,
+	AimFineTune = Vector3.zero,
+	WeaponPoses = weaponPoses,
+	-- Wide on purpose.  A Studio mesh import arrives at whatever scale the
+	-- exporter used, and the old 0.3..1 range could only ever shrink one — a
+	-- half-stud AK would have been clamped at 1 and stayed a speck on screen.
+	MinScale = 0.12,
+	MaxScale = 5,
+	-- How quickly the gun settles into a new pose, per second.
+	PoseSmoothing = 16,
+	-- Hands, expressed in the muzzle's own frame (-Z runs forward down the bore),
+	-- so they follow the weapon through every pose without extra bookkeeping.
+	GripOffset = Vector3.new(0, -0.30, 1.36),
+	SupportOffset = Vector3.new(0, -0.15, 0.55),
+	-- Where the forearms disappear off the bottom of the screen, in camera space.
+	RightShoulder = Vector3.new(0.62, -1.15, 0.6),
+	LeftShoulder = Vector3.new(-0.62, -1.15, 0.6),
+	ArmThickness = 0.34,
+	ArmColor = Color3.fromRGB(212, 168, 130),
+	SleeveColor = Color3.fromRGB(74, 82, 62),
+}
+
+function ViewmodelConfig.GetPose(weaponId: string?): any
+	return (weaponId and weaponPoses[weaponId]) or defaultPose
+end
+
+return table.freeze(ViewmodelConfig)
+
+===== src/client/Controllers/ViewmodelController.luau =====
+--!strict
+
+-- The held weapon is rendered as a camera-space model.  It therefore remains
+-- still while the character runs, while the real server-owned Tool stays in
+-- the right hand for other players.
+--
+-- Placement is anchored by the *muzzle*, not the grip.  `ViewmodelConfig` names
+-- where the barrel tip should sit in camera space, and the server derives the
+-- bullet's origin from that same number, so the two can never disagree.  The
+-- previous version pinned an arbitrary part of the model to a hand-tuned offset
+-- and flipped it 180°, which for the fallback builds pointed the barrel
+-- backwards and left the gun floating far away and high.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+
+local ViewmodelConfig = require(ReplicatedStorage.Shared.Config.ViewmodelConfig)
+local ClientState = require(script.Parent.Parent.ClientState)
+
+local player = Players.LocalPlayer
+local ViewmodelController = {}
+local sourceTool: Tool? = nil
+local viewmodel: Model? = nil
+local arms: Model? = nil
+-- Handle→pivot rotation of the current model.  Rotation only: it is the one part
+-- of the transform that survives scaling untouched.
+local pivotRotation = CFrame.identity
+-- Muzzle position in the scaled model's own pivot space.
+local muzzleLocal = Vector3.zero
+local sightLocal = Vector3.zero
+local poseCFrame = CFrame.identity
+local posed = false
+
+local function currentPoseConfig(): any
+	local weaponId = sourceTool and sourceTool:GetAttribute("WeaponId")
+	return ViewmodelConfig.GetPose(typeof(weaponId) == "string" and weaponId or nil)
+end
+
+local function angles(degrees: Vector3): CFrame
+	return CFrame.Angles(math.rad(degrees.X), math.rad(degrees.Y), math.rad(degrees.Z))
+end
+
+local function setSourceVisibility(tool: Tool, hidden: boolean)
+	for _, descendant in ipairs(tool:GetDescendants()) do
+		if descendant:IsA("BasePart") then
+			descendant.LocalTransparencyModifier = hidden and 1 or 0
+		end
+	end
+end
+
+local function destroyViewmodel()
+	if viewmodel then
+		viewmodel:Destroy()
+		viewmodel = nil
+	end
+	if sourceTool then
+		setSourceVisibility(sourceTool, false)
+	end
+	sourceTool = nil
+	posed = false
+end
+
+local function firstBasePart(root: Instance): BasePart?
+	for _, descendant in ipairs(root:GetDescendants()) do
+		if descendant:IsA("BasePart") then
+			return descendant
+		end
+	end
+	return nil
+end
+
+local function limb(parent: Model, name: string, thickness: number, color: Color3): BasePart
+	local part = Instance.new("Part")
+	part.Name = name
+	part.Shape = Enum.PartType.Cylinder
+	part.Size = Vector3.new(1, thickness, thickness)
+	part.Color = color
+	part.Material = Enum.Material.SmoothPlastic
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanTouch = false
+	part.CanQuery = false
+	part.CastShadow = false
+	part.TopSurface = Enum.SurfaceType.Smooth
+	part.BottomSurface = Enum.SurfaceType.Smooth
+	part.Parent = parent
+	return part
+end
+
+-- Two forearms reaching in from off-screen.  They are separate from the weapon
+-- model on purpose: an imported mesh has no rig, so hands are placed from the
+-- muzzle frame instead of from bones that may not exist.
+local function createArms(): Model
+	local model = Instance.new("Model")
+	model.Name = "ViewmodelArms"
+	limb(model, "RightForearm", ViewmodelConfig.ArmThickness, ViewmodelConfig.SleeveColor)
+	limb(model, "LeftForearm", ViewmodelConfig.ArmThickness, ViewmodelConfig.SleeveColor)
+	limb(model, "RightHand", ViewmodelConfig.ArmThickness * 0.94, ViewmodelConfig.ArmColor)
+	limb(model, "LeftHand", ViewmodelConfig.ArmThickness * 0.94, ViewmodelConfig.ArmColor)
+	model.Parent = Workspace.CurrentCamera
+	return model
+end
+
+local function placeLimb(model: Model, forearm: string, hand: string, shoulder: Vector3, grip: Vector3, cameraCF: CFrame)
+	local from = cameraCF * shoulder
+	local direction = grip - from
+	local length = direction.Magnitude
+	if length < 0.05 then
+		return
+	end
+	local aim = CFrame.lookAt(from + direction * 0.5, grip)
+	local forearmPart = model:FindFirstChild(forearm)
+	if forearmPart and forearmPart:IsA("BasePart") then
+		-- Cylinders extend along X, so the look frame is rolled a quarter turn.
+		forearmPart.Size = Vector3.new(length, ViewmodelConfig.ArmThickness, ViewmodelConfig.ArmThickness)
+		forearmPart.CFrame = aim * CFrame.Angles(0, math.rad(90), 0)
+	end
+	local handPart = model:FindFirstChild(hand)
+	if handPart and handPart:IsA("BasePart") then
+		local thickness = ViewmodelConfig.ArmThickness * 0.94
+		handPart.Size = Vector3.new(0.42, thickness, thickness)
+		handPart.CFrame = CFrame.lookAt(grip, grip + direction.Unit) * CFrame.Angles(0, math.rad(90), 0)
+	end
+end
+
+local function createViewmodel(tool: Tool)
+	destroyViewmodel()
+	local source = tool:FindFirstChild("WeaponVisual")
+	if not source or not source:IsA("Model") then
+		return
+	end
+	local copy = source:Clone()
+	for _, descendant in ipairs(copy:GetDescendants()) do
+		if descendant:IsA("WeldConstraint") or descendant:IsA("Weld") then
+			descendant:Destroy()
+		elseif descendant:IsA("BasePart") then
+			descendant.Anchored = true
+			descendant.CanCollide = false
+			descendant.CanTouch = false
+			descendant.CanQuery = false
+			descendant.CastShadow = false
+			descendant.LocalTransparencyModifier = 0
+		end
+	end
+	local root = copy.PrimaryPart or firstBasePart(copy)
+	if not root then
+		copy:Destroy()
+		return
+	end
+	copy.PrimaryPart = root
+
+	local handleToPivot = copy:GetAttribute("HandleToPivot")
+	pivotRotation = typeof(handleToPivot) == "CFrame" and (handleToPivot :: CFrame).Rotation or CFrame.identity
+
+	-- Normalise how much gun fills the screen.  Without this an imported mesh or
+	-- a long fallback rifle reaches most of the way across the view.
+	local viewLength = copy:GetAttribute("ViewLength")
+	if typeof(viewLength) == "number" and viewLength > 0.05 then
+		local weaponId = tool:GetAttribute("WeaponId")
+		local pose = ViewmodelConfig.GetPose(typeof(weaponId) == "string" and weaponId or nil)
+		copy:ScaleTo(math.clamp(pose.TargetLength / viewLength, ViewmodelConfig.MinScale, ViewmodelConfig.MaxScale))
+	end
+
+	-- Read the muzzle *after* scaling: `ScaleTo` moves attachments too.
+	local muzzle = root:FindFirstChild("Muzzle")
+	muzzleLocal = muzzle and muzzle:IsA("Attachment") and muzzle.Position or Vector3.zero
+
+	local sight = copy:FindFirstChild("Aim", true) or copy:FindFirstChild("Sight", true)
+	if sight and sight:IsA("Attachment") then
+		sightLocal = root.CFrame:PointToObjectSpace(sight.WorldPosition)
+	else
+		sightLocal = muzzleLocal
+	end
+
+	copy.Parent = Workspace.CurrentCamera
+	sourceTool = tool
+	viewmodel = copy
+	setSourceVisibility(tool, true)
+end
+
+-- The barrel tip of the *rendered* weapon.  Local muzzle flashes and tracers
+-- re-anchor here so they leave the gun the shooter can actually see.
+function ViewmodelController.GetMuzzlePosition(): Vector3?
+	local model = viewmodel
+	if not model or not model.Parent then
+		return nil
+	end
+	local root = model.PrimaryPart
+	local muzzle = root and root:FindFirstChild("Muzzle")
+	if muzzle and muzzle:IsA("Attachment") then
+		return muzzle.WorldPosition
+	end
+	return nil
+end
+
+local function bindTool(tool: Tool)
+	if tool:GetAttribute("CombatTool") ~= true then
+		return
+	end
+	tool.Equipped:Connect(function()
+		createViewmodel(tool)
+	end)
+	tool.Unequipped:Connect(function()
+		if sourceTool == tool then
+			destroyViewmodel()
+		end
+	end)
+end
+
+local function bindCharacter(character: Model)
+	character.ChildAdded:Connect(function(child)
+		if child:IsA("Tool") then
+			bindTool(child)
+		end
+	end)
+	for _, child in ipairs(character:GetChildren()) do
+		if child:IsA("Tool") then
+			bindTool(child)
+			task.defer(createViewmodel, child)
+		end
+	end
+end
+
+local function desiredPose(): CFrame
+	local pose = currentPoseConfig()
+	if ClientState.Aiming then
+		return pose.Aim * angles(pose.AimAngles)
+	elseif ClientState.Sprinting then
+		return pose.Sprint * angles(pose.SprintAngles)
+	end
+	return pose.Hip * angles(pose.HipAngles)
+end
+
+function ViewmodelController.Start()
+	player.CharacterAdded:Connect(function(character)
+		destroyViewmodel()
+		bindCharacter(character)
+	end)
+	if player.Character then
+		bindCharacter(player.Character)
+	end
+	player.Backpack.ChildAdded:Connect(function(child)
+		if child:IsA("Tool") then
+			bindTool(child)
+		end
+	end)
+	RunService:BindToRenderStep("FrontlineStaticWeapon", Enum.RenderPriority.Camera.Value + 3, function(deltaTime)
+		local camera = Workspace.CurrentCamera
+		if not camera then
+			return
+		end
+		if not arms or arms.Parent ~= camera then
+			if arms then
+				arms:Destroy()
+			end
+			arms = createArms()
+		end
+		local limbs = arms :: Model
+		if not viewmodel or player:GetAttribute("CombatState") == "ControllingDrone" then
+			if viewmodel then
+				viewmodel.Parent = nil
+			end
+			for _, part in ipairs(limbs:GetChildren()) do
+				if part:IsA("BasePart") then
+					part.Transparency = 1
+				end
+			end
+			posed = false
+			return
+		end
+		local model = viewmodel :: Model
+		if model.Parent ~= camera then
+			model.Parent = camera
+		end
+
+		local target = desiredPose()
+		if ClientState.Aiming then
+			local weaponId = sourceTool and sourceTool:GetAttribute("WeaponId")
+			local weaponPose = ViewmodelConfig.GetPose(typeof(weaponId) == "string" and weaponId or nil)
+			local fineTune = weaponPose.AimFineTune or ViewmodelConfig.AimFineTune
+			-- Horizontal-only correction keeps the configured ADS height unchanged.
+			local sightOffsetFromBore = sightLocal.X - muzzleLocal.X
+			target = CFrame.new(-sightOffsetFromBore + fineTune.X, 0, 0) * target
+		end
+		if posed then
+			poseCFrame = poseCFrame:Lerp(target, math.min(1, deltaTime * ViewmodelConfig.PoseSmoothing))
+		else
+			poseCFrame = target
+			posed = true
+		end
+
+		-- `muzzleFrame` is where the barrel tip must end up; the model is then
+		-- placed so its own muzzle attachment lands exactly there.
+		local muzzleFrame = camera.CFrame * poseCFrame
+		local rotation = camera.CFrame.Rotation * poseCFrame.Rotation * pivotRotation
+		model:PivotTo(CFrame.new(muzzleFrame.Position) * rotation * CFrame.new(-muzzleLocal))
+
+		for _, part in ipairs(limbs:GetChildren()) do
+			if part:IsA("BasePart") then
+				part.Transparency = 0
+			end
+		end
+		placeLimb(limbs, "RightForearm", "RightHand", ViewmodelConfig.RightShoulder, (muzzleFrame * ViewmodelConfig.GripOffset), camera.CFrame)
+		placeLimb(limbs, "LeftForearm", "LeftHand", ViewmodelConfig.LeftShoulder, (muzzleFrame * ViewmodelConfig.SupportOffset), camera.CFrame)
+	end)
+end
+
+return ViewmodelController
+
+===== src/client/Controllers/WeaponController.luau =====
+--!strict
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+
+local Protocol = require(ReplicatedStorage.Shared.NetworkProtocol)
+local Weapons = require(ReplicatedStorage.Shared.Config.Weapons)
+
+local ClientState = require(script.Parent.Parent.ClientState)
+local RecoilController = require(script.Parent.RecoilController)
+local ViewmodelController = require(script.Parent.ViewmodelController)
+
+local player = Players.LocalPlayer
+local network = ReplicatedStorage:WaitForChild(Protocol.Folder)
+local request = network:WaitForChild(Protocol.Request) :: RemoteEvent
+local cosmetic = network:WaitForChild(Protocol.Cosmetic) :: RemoteEvent
+
+local WeaponController = {}
+local equipped: Tool? = nil
+local firing = false
+local aiming = false
+local crouching = false
+local sprinting = false
+local leanLeft = false
+local leanRight = false
+local sentLean = 0
+local shotNumber = 0
+local shotId = 0
+local normalFov = 70
+local lastLocalShotAt = 0
+local setSprinting: (boolean) -> ()
+
+-- Recoil is applied only once the server confirms the round left the barrel.
+-- Kicking optimistically made the screen climb on shots that were then dropped
+-- for being early, out of ammo or mid-reload, which read as "recoil, no shot".
+local pendingShots: { [number]: { Config: any, Index: number, Aiming: boolean, SentAt: number } } = {}
+
+local function equippedConfig()
+	if not equipped then return nil end
+	local id = equipped:GetAttribute("WeaponId")
+	return typeof(id) == "string" and Weapons.Get(id) or nil
+end
+
+local function requestReload()
+	local config = equippedConfig()
+	if not config or not equipped then return end
+	if equipped:GetAttribute("Reloading") == true then return end
+	if (equipped:GetAttribute("Ammo") or 0) >= config.MagazineSize then return end
+	request:FireServer(Protocol.WeaponReload, { WeaponId = config.Id })
+end
+
+-- "fired" — a round went out.  "wait" — cannot fire *yet* (reloading, or the
+-- rate gate has not opened); the caller should keep the trigger held and try
+-- again.  "stop" — nothing to shoot with at all, end the burst.
+local function requestShot(): string
+	local config = equippedConfig()
+	local camera = Workspace.CurrentCamera
+	if not equipped or not config or not camera then return "stop" end
+	if player:GetAttribute("CombatState") == "ControllingDrone" then return "stop" end
+	if equipped:GetAttribute("Reloading") == true then return "wait" end
+	if (equipped:GetAttribute("Ammo") or 0) <= 0 then
+		requestReload()
+		return "wait"
+	end
+	-- Client-side rate gate: the server enforces the same interval, and matching
+	-- it here keeps spam from ever reaching a rejection.
+	local now = os.clock()
+	if now - lastLocalShotAt < config.FireInterval * 0.98 then
+		return "wait"
+	end
+	lastLocalShotAt = now
+
+	shotNumber += 1
+	shotId += 1
+	pendingShots[shotId] = { Config = config, Index = shotNumber, Aiming = aiming, SentAt = now }
+	-- Drop anything the server never answered so the table cannot grow forever.
+	for id, shot in pairs(pendingShots) do
+		if now - shot.SentAt > 3 then
+			pendingShots[id] = nil
+		end
+	end
+	request:FireServer(Protocol.WeaponFire, {
+		WeaponId = config.Id,
+		ShotId = shotId,
+		-- The server rebuilds the muzzle from the camera and this flag, so the
+		-- origin cannot be pushed around by the hand animation.
+		Aiming = aiming,
+		Direction = camera.CFrame.LookVector,
+		CameraPosition = camera.CFrame.Position,
+		-- The server accepts this only inside the tightly bounded shared pose.
+		-- It preserves the exact smoothed barrel location during ADS transitions.
+		MuzzlePosition = ViewmodelController.GetMuzzlePosition(),
+		Timestamp = Workspace:GetServerTimeNow(),
+	})
+	return "fired"
+end
+
+local function startFiring()
+	if firing or not equipped then return end
+	if player:GetAttribute("CombatState") == "ControllingDrone" then return end
+	local config = equippedConfig()
+	if not config then return end
+	-- Pulling the trigger always drops sprint before the first shot attempt.
+	-- Shift cannot re-enable it until the trigger is released.
+	setSprinting(false)
+	firing = true
+	ClientState.Firing = true
+	shotNumber = 0
+	task.spawn(function()
+		while firing and equipped do
+			local result = requestShot()
+			if result == "stop" or equippedConfig() ~= config then
+				break
+			elseif result == "fired" then
+				if not config.Automatic then break end
+				task.wait(config.FireInterval)
+			else
+				-- Reloading, or the rate gate has not opened yet.  Polling instead
+				-- of ending the burst is what lets a trigger held from the first
+				-- round keep firing on the second magazine and every one after,
+				-- with no need to release and press again.
+				task.wait(0.05)
+			end
+		end
+		firing = false
+		ClientState.Firing = false
+	end)
+end
+
+local function stopFiring()
+	firing = false
+	ClientState.Firing = false
+end
+
+local function setCrouched(nextCrouching: boolean)
+	if crouching == nextCrouching then return end
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not humanoid then return end
+	crouching = nextCrouching
+	ClientState.Crouching = crouching
+	if crouching then
+		sprinting = false
+		ClientState.SprintHeld = false
+	end
+	request:FireServer(Protocol.WeaponCrouch, { Crouching = crouching })
+end
+
+setSprinting = function(nextSprinting: boolean)
+	if sprinting == nextSprinting then return end
+	sprinting = nextSprinting
+	ClientState.SprintHeld = sprinting
+	if sprinting and crouching then
+		-- Sprinting stands you up rather than being ignored.
+		crouching = false
+		ClientState.Crouching = false
+	end
+	request:FireServer(Protocol.WeaponSprint, { Sprinting = sprinting, Aiming = aiming, Firing = firing })
+end
+
+-- Lean is held, not toggled, so the peek collapses the moment the key is let go.
+local function refreshLean()
+	local lean = (leanRight and 1 or 0) - (leanLeft and 1 or 0)
+	if lean == sentLean then return end
+	sentLean = lean
+	ClientState.Lean = lean
+	request:FireServer(Protocol.WeaponLean, { Lean = lean })
+end
+
+local function bindTool(tool: Tool)
+	if tool:GetAttribute("CombatTool") ~= true then return end
+	tool.Equipped:Connect(function()
+		equipped = tool
+		shotNumber = 0
+		lastLocalShotAt = 0
+	end)
+	tool.Unequipped:Connect(function()
+		if equipped == tool then
+			equipped = nil
+			stopFiring()
+		end
+	end)
+	-- Reaching an empty magazine starts the reload on its own, so a weapon can
+	-- never sit at 0 waiting for a keypress the player already made.
+	tool:GetAttributeChangedSignal("Ammo"):Connect(function()
+		if equipped == tool and (tool:GetAttribute("Ammo") or 0) <= 0 then
+			task.defer(requestReload)
+		end
+	end)
+end
+
+local function bindCharacter(character: Model)
+	crouching = false
+	sprinting = false
+	leanLeft = false
+	leanRight = false
+	sentLean = 0
+	ClientState.Crouching = false
+	ClientState.SprintHeld = false
+	ClientState.Sprinting = false
+	ClientState.Lean = 0
+	character.ChildAdded:Connect(function(child)
+		if child:IsA("Tool") then bindTool(child) end
+	end)
+	for _, child in ipairs(character:GetChildren()) do
+		if child:IsA("Tool") then bindTool(child) end
+	end
+end
+
+function WeaponController.Start()
+	player.CharacterAdded:Connect(bindCharacter)
+	if player.Character then bindCharacter(player.Character) end
+	player.Backpack.ChildAdded:Connect(function(child)
+		if child:IsA("Tool") then bindTool(child) end
+	end)
+	for _, child in ipairs(player.Backpack:GetChildren()) do if child:IsA("Tool") then bindTool(child) end end
+
+	-- The server confirms each accepted shot by echoing its id back.
+	cosmetic.OnClientEvent:Connect(function(effect: string, payload: any)
+		if typeof(payload) ~= "table" or typeof(payload.ShotId) ~= "number" then
+			return
+		end
+		local shot = pendingShots[payload.ShotId]
+		if not shot then
+			return
+		end
+		pendingShots[payload.ShotId] = nil
+		if effect == "Weapon.Confirmed" then
+			RecoilController.Kick(shot.Config, shot.Index, shot.Aiming)
+		elseif effect == "Weapon.Rejected" then
+			-- Give the index back so the next accepted round resumes the pattern
+			-- at the right point rather than skipping a step.
+			shotNumber = math.max(0, shotNumber - 1)
+		end
+	end)
+
+	UserInputService.InputBegan:Connect(function(input, processed)
+		if processed then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			startFiring()
+		elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
+			setSprinting(false)
+			aiming = true
+			ClientState.Aiming = true
+			local camera = Workspace.CurrentCamera
+			if camera then normalFov = camera.FieldOfView; camera.FieldOfView = 56 end
+		elseif input.KeyCode == Enum.KeyCode.R then
+			requestReload()
+		elseif input.KeyCode == Enum.KeyCode.C then
+			setCrouched(not crouching)
+		elseif input.KeyCode == Enum.KeyCode.LeftShift then
+			if not aiming and not firing then
+				setSprinting(true)
+			end
+		elseif input.KeyCode == Enum.KeyCode.Q then
+			leanLeft = true
+			refreshLean()
+		elseif input.KeyCode == Enum.KeyCode.E then
+			leanRight = true
+			refreshLean()
+		elseif input.KeyCode == Enum.KeyCode.G then
+			local camera = Workspace.CurrentCamera
+			if camera then request:FireServer(Protocol.C4Place, { Direction = camera.CFrame.LookVector }) end
+		elseif input.KeyCode == Enum.KeyCode.H then
+			request:FireServer(Protocol.C4Detonate, {})
+		elseif input.KeyCode == Enum.KeyCode.M then
+			local camera = Workspace.CurrentCamera
+			if camera then request:FireServer(Protocol.MinePlace, { Direction = camera.CFrame.LookVector }) end
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			stopFiring()
+		elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
+			aiming = false
+			ClientState.Aiming = false
+			local camera = Workspace.CurrentCamera
+			if camera then camera.FieldOfView = normalFov end
+		elseif input.KeyCode == Enum.KeyCode.LeftShift then
+			setSprinting(false)
+		elseif input.KeyCode == Enum.KeyCode.Q then
+			leanLeft = false
+			refreshLean()
+		elseif input.KeyCode == Enum.KeyCode.E then
+			leanRight = false
+			refreshLean()
+		end
+	end)
+	-- Alt-tabbing away leaves held keys stuck down otherwise, and a lean or a
+	-- sprint that never ends is far more confusing than one that resets.
+	UserInputService.WindowFocusReleased:Connect(function()
+		stopFiring()
+		setSprinting(false)
+		leanLeft = false
+		leanRight = false
+		refreshLean()
+	end)
+end
+
+return WeaponController
+
+===== src/server/Services/WeaponService.luau =====
+--!strict
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+
+local MathUtil = require(ReplicatedStorage.Shared.Util.MathUtil)
+local Protocol = require(ReplicatedStorage.Shared.NetworkProtocol)
+local ViewmodelConfig = require(ReplicatedStorage.Shared.Config.ViewmodelConfig)
+local Weapons = require(ReplicatedStorage.Shared.Config.Weapons)
+local WeaponModelFactory = require(script.Parent.WeaponModelFactory)
+
+type WeaponState = {
+	Ammo: number,
+	Reserve: number,
+	LastShotAt: number,
+	ShotIndex: number,
+	Reloading: boolean,
+	ReloadToken: number,
+	Heat: number,
+	OverheatedUntil: number,
+	LastHeatSyncAt: number,
+}
+
+local WeaponService = {}
+local states: { [Player]: { [string]: WeaponState } } = {}
+local NetworkService
+local SecurityService
+local PlayerStateService
+local BallisticsService
+local ProjectileService
+local applyStance: (Player) -> ()
+
+local function playerStates(player: Player): { [string]: WeaponState }
+	local result = states[player]
+	if not result then
+		result = {}
+		states[player] = result
+	end
+	return result
+end
+
+local function stateFor(player: Player, weaponId: string, config): WeaponState
+	local result = playerStates(player)
+	local state = result[weaponId]
+	if not state then
+		state = {
+			Ammo = config.MagazineSize,
+			Reserve = config.ReserveAmmo,
+			LastShotAt = 0,
+			ShotIndex = 0,
+			Reloading = false,
+			ReloadToken = 0,
+			Heat = 0,
+			OverheatedUntil = 0,
+			LastHeatSyncAt = 0,
+		}
+		result[weaponId] = state
+	end
+	return state
+end
+
+-- Searches the backpack as well as the character.  Publishing only to an
+-- *equipped* tool used to strand its attributes: swapping weapons mid-reload
+-- left `Reloading = true` and `Ammo = 0` on the tool forever, which is what
+-- froze a magazine at 0 with no way to reload it.
+local function findTool(player: Player, weaponId: string): Tool?
+	local backpack = player:FindFirstChildOfClass("Backpack")
+	for _, container in ipairs({ player.Character, backpack }) do
+		if container then
+			for _, child in ipairs(container:GetChildren()) do
+				if child:IsA("Tool") and child:GetAttribute("WeaponId") == weaponId then
+					return child
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function equippedTool(player: Player, weaponId: string): Tool?
+	local character = player.Character
+	if not character then
+		return nil
+	end
+	for _, child in ipairs(character:GetChildren()) do
+		if child:IsA("Tool") and child:GetAttribute("WeaponId") == weaponId then
+			return child
+		end
+	end
+	return nil
+end
+
+local function publishState(player: Player, weaponId: string, tool: Tool?, state: WeaponState)
+	player:SetAttribute("Ammo_" .. weaponId, state.Ammo)
+	player:SetAttribute("Reserve_" .. weaponId, state.Reserve)
+	player:SetAttribute("Heat_" .. weaponId, state.Heat)
+	local target = tool or findTool(player, weaponId)
+	if target then
+		target:SetAttribute("Ammo", state.Ammo)
+		target:SetAttribute("Reserve", state.Reserve)
+		target:SetAttribute("Reloading", state.Reloading)
+		target:SetAttribute("Heat", state.Heat)
+	end
+end
+
+local function createTool(weaponId: string, config): Tool
+	local tool = Instance.new("Tool")
+	tool.Name = config.DisplayName
+	tool.ToolTip = config.Category
+	tool.CanBeDropped = false
+	tool.RequiresHandle = true
+	tool:SetAttribute("CombatTool", true)
+	tool:SetAttribute("WeaponId", weaponId)
+	tool:SetAttribute("Automatic", config.Automatic)
+	tool:SetAttribute("FireInterval", config.FireInterval)
+	tool:SetAttribute("MagazineSize", config.MagazineSize)
+	tool:SetAttribute("InfiniteReserve", config.InfiniteReserve == true)
+	local handle = Instance.new("Part")
+	handle.Name = "Handle"
+	handle.Size = Vector3.new(0.28, 0.32, 0.55)
+	handle.Color = Color3.fromRGB(57, 65, 57)
+	handle.Material = Enum.Material.Metal
+	handle.CanCollide = false
+	handle.CanTouch = false
+	handle.CanQuery = false
+	handle.Massless = true
+	handle.Parent = tool
+	tool.Grip = CFrame.new(0, -0.75, -0.65)
+	WeaponModelFactory.Attach(tool, config)
+	return tool
+end
+
+-- The barrel tip of the Tool in the character's hand.  Used only for what other
+-- players see, because the hand is animated: strafing swings it a long way to
+-- the side and it replicates a tick late.
+local function visualMuzzle(tool: Tool, config): Vector3?
+	local handle = tool:FindFirstChild("Handle")
+	if not handle or not handle:IsA("BasePart") then
+		return nil
+	end
+	local muzzle = handle:FindFirstChild("Muzzle")
+	if muzzle and muzzle:IsA("Attachment") then
+		return muzzle.WorldPosition
+	end
+	return (handle.CFrame * CFrame.new(config.MuzzleOffset)).Position
+end
+
+-- Where the round actually leaves the weapon.  Rebuilt from the camera using the
+-- shared viewmodel offset, so it is exactly the barrel tip the shooter sees and
+-- nothing about the strafe animation can move it.  This is the fix for shots
+-- appearing to come from the player's left or right instead of the muzzle.
+local function fireOrigin(eye: Vector3, direction: Vector3, weaponId: string, aiming: boolean): Vector3
+	-- `CFrame.lookAt` degenerates when the look direction is vertical; the muzzle
+	-- offset is tiny either way, so falling back to the eye is harmless.
+	if math.abs(direction.Y) > 0.999 then
+		return eye
+	end
+	local poseConfig = ViewmodelConfig.GetPose(weaponId)
+	local pose = aiming and poseConfig.Aim or poseConfig.Hip
+	return (CFrame.lookAt(eye, eye + direction, Vector3.yAxis) * pose).Position
+end
+
+-- Muzzle in front of the eye means it can poke through a wall the player is
+-- pressed against.  If the short hop from eye to muzzle is blocked, fire from
+-- the eye instead so nobody shoots through cover.
+local function clearOrigin(character: Model, eye: Vector3, origin: Vector3): Vector3
+	local offset = origin - eye
+	if offset.Magnitude < 0.05 then
+		return eye
+	end
+	local parameters = RaycastParams.new()
+	parameters.FilterType = Enum.RaycastFilterType.Exclude
+	parameters.FilterDescendantsInstances = { character }
+	parameters.IgnoreWater = true
+	local blocked = Workspace:Raycast(eye, offset, parameters)
+	return blocked and eye or origin
+end
+
+local function giveLoadout(player: Player)
+	local backpack = player:WaitForChild("Backpack")
+	for _, container in ipairs({ backpack, player.Character }) do
+		if container then
+			for _, child in ipairs(container:GetChildren()) do
+				if child:IsA("Tool") and child:GetAttribute("CombatTool") then
+					child:Destroy()
+				end
+			end
+		end
+	end
+	states[player] = {}
+	for _, weaponId in ipairs(Weapons.DefaultLoadout()) do
+		local config = Weapons.Get(weaponId)
+		if config then
+			local tool = createTool(weaponId, config)
+			local state = stateFor(player, weaponId, config)
+			publishState(player, weaponId, tool, state)
+			-- Re-publishing on equip guarantees the HUD and the client fire gate
+			-- always read the server's current magazine, never a stale snapshot.
+			tool.Equipped:Connect(function()
+				publishState(player, weaponId, tool, stateFor(player, weaponId, config))
+			end)
+			tool.Parent = backpack
+		end
+	end
+	player:SetAttribute("C4Charges", 1)
+	player:SetAttribute("MineCharges", 2)
+	player:SetAttribute("DroneCharges", 1)
+end
+
+local function reject(player: Player, weaponId: string, shotId: any)
+	if typeof(shotId) == "number" then
+		NetworkService.FireClient(player, "Weapon.Rejected", { WeaponId = weaponId, ShotId = shotId })
+	end
+end
+
+-- Resolves what the crosshair is actually covering, then aims the barrel at
+-- that exact point.  Firing the muzzle along the raw camera vector leaves the
+-- two lines parallel, which is why rounds used to land above the reticle.
+local function solveFireDirection(character: Model, config, eye: Vector3, aimDirection: Vector3, origin: Vector3): Vector3
+	local parameters = RaycastParams.new()
+	parameters.FilterType = Enum.RaycastFilterType.Exclude
+	parameters.FilterDescendantsInstances = { character }
+	parameters.IgnoreWater = true
+
+	local reach = config.MaxDistance
+	local hit = Workspace:Raycast(eye, aimDirection * reach, parameters)
+	local aimPoint = hit and hit.Position or eye + aimDirection * reach
+
+	-- Two passes of drop compensation put the round on the reticle at every
+	-- range instead of only at point blank, while keeping real bullet travel.
+	local target = aimPoint
+	for _ = 1, 2 do
+		local distance = (target - origin).Magnitude
+		if distance < 0.05 then
+			return aimDirection
+		end
+		local flightTime = distance / math.max(config.MuzzleVelocity, 1)
+		target = aimPoint - config.Gravity * 0.5 * flightTime * flightTime
+	end
+
+	local solved = target - origin
+	if solved.Magnitude < 0.05 then
+		return aimDirection
+	end
+	return solved.Unit
+end
+
+local function handleFire(player: Player, payload: any)
+	if typeof(payload) ~= "table" or typeof(payload.WeaponId) ~= "string" then
+		return
+	end
+	-- Headroom above every configured fire rate; the client gates itself, so
+	-- this only ever catches genuine flooding.
+	if not SecurityService.Consume(player, "weapon.request", 45, 1) then
+		return
+	end
+	if not PlayerStateService.IsAlive(player) or PlayerStateService.GetCombatState(player) ~= "Normal" then
+		reject(player, payload.WeaponId, payload.ShotId)
+		return
+	end
+	local config = Weapons.Get(payload.WeaponId)
+	if not config then
+		return
+	end
+	local character = player.Character
+	local tool = equippedTool(player, config.Id)
+	local direction = SecurityService.ValidateDirection(payload.Direction)
+	if not character or not tool or not direction then
+		reject(player, config.Id, payload.ShotId)
+		return
+	end
+	if not SecurityService.ValidateTimestamp(payload.Timestamp, 1.5) then
+		reject(player, config.Id, payload.ShotId)
+		return
+	end
+	local state = stateFor(player, config.Id, config)
+	local now = os.clock()
+	-- 0.8 leaves room for network jitter.  At 0.88 a burst that arrived a few
+	-- milliseconds early was dropped after the client had already kicked.
+	if state.Reloading or now < state.OverheatedUntil or now - state.LastShotAt < config.FireInterval * 0.8 or state.Ammo <= 0 then
+		reject(player, config.Id, payload.ShotId)
+		return
+	end
+
+	-- The eye is the ray origin for aim resolution.  The client's camera is
+	-- trusted only while it sits near the head; the tolerance also covers the
+	-- lateral shift of a lean, so peeking really does move the shot with it.
+	local head = character:FindFirstChild("Head") or character:FindFirstChild("HumanoidRootPart")
+	if not head or not head:IsA("BasePart") then
+		reject(player, config.Id, payload.ShotId)
+		return
+	end
+	local eye = head.Position
+	if MathUtil.IsFiniteVector3(payload.CameraPosition) and (payload.CameraPosition - eye).Magnitude <= 8 then
+		eye = payload.CameraPosition
+	end
+	local expectedOrigin = fireOrigin(eye, direction, config.Id, payload.Aiming == true)
+	local requestedOrigin = payload.MuzzlePosition
+	-- The rendered pose is smoothed client-side, so during hip/ADS transitions the
+	-- exact visible muzzle lies between both configured endpoints.  Accept that
+	-- point only inside a tight radius around the server-derived weapon pose.
+	local muzzleOrigin = expectedOrigin
+	if MathUtil.IsFiniteVector3(requestedOrigin) and (requestedOrigin - expectedOrigin).Magnitude <= 0.65 then
+		muzzleOrigin = requestedOrigin
+	end
+	local origin = clearOrigin(character, eye, muzzleOrigin)
+	-- Accepted fire always cancels server-owned sprint, even if a modified client
+	-- omitted the matching sprint request.  Damage/rate/ammo validation above is unchanged.
+	if player:GetAttribute("Sprinting") == true then
+		player:SetAttribute("Sprinting", false)
+		applyStance(player)
+	end
+	-- Other players see the streak leave the gun in this player's hands.
+	local visual = visualMuzzle(tool, config) or origin
+
+	state.LastShotAt = now
+	state.ShotIndex += 1
+	state.Ammo -= 1
+	if config.HeatPerShot then
+		state.Heat += config.HeatPerShot
+		if config.OverheatThreshold and state.Heat >= config.OverheatThreshold then
+			state.Heat = config.OverheatThreshold
+			state.OverheatedUntil = now + (config.OverheatLockTime or 1)
+		end
+	end
+	publishState(player, config.Id, tool, state)
+	PlayerStateService.ClearSpawnProtection(player)
+	-- Confirming the round is what releases the client's recoil kick.
+	if typeof(payload.ShotId) == "number" then
+		NetworkService.FireClient(player, "Weapon.Confirmed", { WeaponId = config.Id, ShotId = payload.ShotId })
+	end
+	NetworkService.FireAll("Sound", { Cue = config.SoundCue, Position = visual })
+	local fireDirection = solveFireDirection(character, config, eye, direction, origin)
+	if config.Projectile then
+		ProjectileService.Launch(player, config, origin, fireDirection)
+	else
+		BallisticsService.FireBullet(player, config, origin, fireDirection, state.ShotIndex, payload.Aiming == true, visual)
+	end
+end
+
+local function handleReload(player: Player, payload: any)
+	if typeof(payload) ~= "table" or typeof(payload.WeaponId) ~= "string" then
+		return
+	end
+	if not SecurityService.Consume(player, "weapon.reload", 12, 1) then
+		return
+	end
+	local config = Weapons.Get(payload.WeaponId)
+	local tool = config and equippedTool(player, config.Id)
+	if not config or not tool or not PlayerStateService.IsAlive(player) then
+		return
+	end
+	local state = stateFor(player, config.Id, config)
+	local infinite = config.InfiniteReserve == true
+	if state.Reloading or state.Ammo >= config.MagazineSize or (not infinite and state.Reserve <= 0) then
+		return
+	end
+	state.Reloading = true
+	state.ReloadToken += 1
+	local token = state.ReloadToken
+	publishState(player, config.Id, tool, state)
+	local handle = tool:FindFirstChild("Handle")
+	NetworkService.FireAll("Sound", {
+		Cue = "Weapon.Reload",
+		Position = handle and handle:IsA("BasePart") and handle.Position or Vector3.zero,
+	})
+	task.delay(config.ReloadTime, function()
+		if not player.Parent then
+			return
+		end
+		-- A newer reload, a respawn or a fresh loadout invalidates this one.
+		if playerStates(player)[config.Id] ~= state or state.ReloadToken ~= token then
+			return
+		end
+		local wanted = config.MagazineSize - state.Ammo
+		local amount = infinite and wanted or math.min(wanted, state.Reserve)
+		state.Ammo += amount
+		if not infinite then
+			state.Reserve -= amount
+		end
+		state.Reloading = false
+		publishState(player, config.Id, nil, state)
+	end)
+end
+
+-- Crouching is server-owned so the reduced speed and lowered hitbox are the
+-- same for the shooter and for everyone shooting at them.  Sprint and lean ride
+-- the same rails for the same reason.
+local STANDING_SPEED = 16
+local CROUCH_SPEED = 7.5
+local SPRINT_SPEED = 25
+local CROUCH_HIP_DROP = 1.35
+
+-- One place decides the walk speed, so sprinting out of a crouch and crouching
+-- out of a sprint can never leave the two states fighting over it.
+applyStance = function(player: Player)
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not humanoid then
+		return
+	end
+	-- Drone control already zeroes movement; don't fight it.
+	if PlayerStateService.GetCombatState(player) ~= "Normal" then
+		return
+	end
+	local crouching = player:GetAttribute("Crouching") == true
+	local sprinting = player:GetAttribute("Sprinting") == true and not crouching
+	humanoid.WalkSpeed = crouching and CROUCH_SPEED or (sprinting and SPRINT_SPEED or STANDING_SPEED)
+	humanoid.JumpPower = crouching and 0 or 50
+	humanoid.HipHeight = crouching and (2 - CROUCH_HIP_DROP) or 2
+end
+
+local function handleCrouch(player: Player, payload: any)
+	if typeof(payload) ~= "table" or typeof(payload.Crouching) ~= "boolean" then
+		return
+	end
+	if not SecurityService.Consume(player, "weapon.crouch", 8, 1) or not PlayerStateService.IsAlive(player) then
+		return
+	end
+	player:SetAttribute("Crouching", payload.Crouching)
+	if payload.Crouching then
+		-- You cannot sprint from a crouch; dropping down cancels it outright.
+		player:SetAttribute("Sprinting", false)
+	end
+	applyStance(player)
+end
+
+local function handleSprint(player: Player, payload: any)
+	if typeof(payload) ~= "table" or typeof(payload.Sprinting) ~= "boolean" then
+		return
+	end
+	if not SecurityService.Consume(player, "weapon.sprint", 10, 1) or not PlayerStateService.IsAlive(player) then
+		return
+	end
+	-- A client cannot regain sprint while its weapon is in an ADS/fire lock.
+	-- Requests to start sprint are ignored unless the client explicitly reports
+	-- neither state; accepted shots independently cancel sprint in handleFire.
+	local blocked = payload.Aiming == true or payload.Firing == true
+	local nextSprinting = payload.Sprinting and not blocked
+	player:SetAttribute("Sprinting", nextSprinting)
+	if nextSprinting then
+		player:SetAttribute("Crouching", false)
+	end
+	applyStance(player)
+end
+
+-- Lean is published so other clients can tilt the peeking body.  The eye moves
+-- with it through the fire payload's `CameraPosition`, which is what lets a
+-- player shoot round a corner without stepping out from behind it.
+local function handleLean(player: Player, payload: any)
+	if typeof(payload) ~= "table" or typeof(payload.Lean) ~= "number" or payload.Lean ~= payload.Lean then
+		return
+	end
+	if not SecurityService.Consume(player, "weapon.lean", 12, 1) or not PlayerStateService.IsAlive(player) then
+		return
+	end
+	player:SetAttribute("Lean", math.clamp(payload.Lean, -1, 1))
+end
+
+function WeaponService.Init(networkService, securityService, playerStateService, ballisticsService, projectileService)
+	NetworkService = networkService
+	SecurityService = securityService
+	PlayerStateService = playerStateService
+	BallisticsService = ballisticsService
+	ProjectileService = projectileService
+	NetworkService.Bind(Protocol.WeaponFire, handleFire)
+	NetworkService.Bind(Protocol.WeaponReload, handleReload)
+	NetworkService.Bind(Protocol.WeaponCrouch, handleCrouch)
+	NetworkService.Bind(Protocol.WeaponSprint, handleSprint)
+	NetworkService.Bind(Protocol.WeaponLean, handleLean)
+	local function hookPlayer(player: Player)
+		local function reset()
+			player:SetAttribute("Crouching", false)
+			player:SetAttribute("Sprinting", false)
+			player:SetAttribute("Lean", 0)
+			task.defer(giveLoadout, player)
+		end
+		player.CharacterAdded:Connect(reset)
+		if player.Character then
+			reset()
+		end
+	end
+	Players.PlayerAdded:Connect(hookPlayer)
+	for _, player in ipairs(Players:GetPlayers()) do
+		hookPlayer(player)
+	end
+	Players.PlayerRemoving:Connect(function(player)
+		states[player] = nil
+	end)
+	RunService.Heartbeat:Connect(function(deltaTime)
+		for player, perWeapon in pairs(states) do
+			for weaponId, state in pairs(perWeapon) do
+				local config = Weapons.Get(weaponId)
+				if config and config.CoolingRate and state.Heat > 0 then
+					state.Heat = math.max(0, state.Heat - config.CoolingRate * deltaTime)
+					if os.clock() - state.LastHeatSyncAt >= 0.1 or state.Heat == 0 then
+						state.LastHeatSyncAt = os.clock()
+						publishState(player, weaponId, nil, state)
+					end
+				end
+			end
+		end
+	end)
+end
+
+return WeaponService
+
+===== src/server/Services/BallisticsService.luau =====
+--!strict
+
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local MathUtil = require(ReplicatedStorage.Shared.Util.MathUtil)
+
+local DamageService
+local NetworkService
+local C4Service
+local MineService
+local DroneService
+
+local BallisticsService = {}
+
+function BallisticsService.Init(damageService, networkService, c4Service, mineService, droneService)
+	DamageService = damageService
+	NetworkService = networkService
+	C4Service = c4Service
+	MineService = mineService
+	DroneService = droneService
+end
+
+function BallisticsService.FireBullet(
+	player: Player,
+	config,
+	origin: Vector3,
+	requestedDirection: Vector3,
+	shotIndex: number,
+	aiming: boolean?,
+	visualOrigin: Vector3?
+)
+	local character = player.Character
+	if not character then
+		return
+	end
+	-- A planted shot is exact.  `BaseSpread` used to apply unconditionally, so no
+	-- round ever passed through the middle of the reticle even when standing still
+	-- and holding a sight picture — the aim solver would put it on the dot and the
+	-- cone would then nudge it off again.  Spread is now the price of *moving*.
+	local spread = 0
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		if humanoid.FloorMaterial == Enum.Material.Air then
+			spread = config.BaseSpread + config.JumpingSpread
+		elseif humanoid.MoveDirection.Magnitude > 0.15 then
+			spread = config.BaseSpread + config.MovingSpread * (aiming and 0.5 or 1)
+		end
+	end
+	local direction = spread > 0
+		and MathUtil.ApplyConeSpread(requestedDirection, spread, player.UserId * 1009 + shotIndex)
+		or requestedDirection.Unit
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.FilterDescendantsInstances = { character }
+	rayParams.IgnoreWater = true
+
+	local position = origin
+	local velocity = direction * config.MuzzleVelocity
+	local travelled = 0
+	local hitResult: RaycastResult? = nil
+	local step = 1 / 60
+	while travelled < config.MaxDistance do
+		local displacement = velocity * step + config.Gravity * (0.5 * step * step)
+		local result = Workspace:Raycast(position, displacement, rayParams)
+		if result then
+			hitResult = result
+			travelled += (result.Position - position).Magnitude
+			position = result.Position
+			break
+		end
+		position += displacement
+		travelled += displacement.Magnitude
+		velocity += config.Gravity * step
+	end
+
+	-- Two origins on purpose.  `Origin` is the gun in this player's hands as
+	-- everyone else sees it; `Shooter` tells the firing client to redraw from its
+	-- own viewmodel barrel instead, which is where it sees the weapon.
+	NetworkService.FireAll("Tracer", {
+		Origin = visualOrigin or origin,
+		End = position,
+		Color = config.Category == "Sniper" and Color3.fromRGB(248, 215, 111) or Color3.fromRGB(255, 174, 80),
+		ProjectileAssetId = config.ProjectileAssetId,
+		Shooter = player,
+	})
+	if not hitResult then
+		return
+	end
+	NetworkService.FireAll("BulletImpact", {
+		Position = hitResult.Position,
+		Normal = hitResult.Normal,
+		ProjectileAssetId = config.ProjectileAssetId,
+	})
+	NetworkService.FireAll("Sound", { Cue = "Bullet.Impact", Position = hitResult.Position })
+	if C4Service and C4Service.HitByBullet(hitResult.Instance, player) then
+		return
+	end
+	if MineService and MineService.HitByBullet(hitResult.Instance, player) then
+		return
+	end
+	if DroneService and DroneService.HitByBullet(hitResult.Instance, player) then
+		return
+	end
+	local target = hitResult.Instance:FindFirstAncestorOfClass("Model")
+	if not target then
+		return
+	end
+	local falloff = 1
+	if travelled > config.DamageFalloffStart then
+		local alpha = math.clamp((travelled - config.DamageFalloffStart) / math.max(1, config.DamageFalloffEnd - config.DamageFalloffStart), 0, 1)
+		falloff = 1 + (config.MinimumDamageMultiplier - 1) * alpha
+	end
+	local hitMultiplier = hitResult.Instance.Name == "Head" and config.HeadshotMultiplier or 1
+	local didDamage = DamageService.ApplyDamage({
+		Attacker = player,
+		Target = target,
+		Damage = config.Damage * falloff * hitMultiplier,
+		DamageType = "Bullet",
+		HitPart = hitResult.Instance,
+		HitPosition = hitResult.Position,
+		WeaponId = config.Id,
+	})
+	if didDamage then
+		NetworkService.FireClient(player, "HitMarker", { Headshot = hitMultiplier > 1 })
+	end
+end
+
+return BallisticsService
+

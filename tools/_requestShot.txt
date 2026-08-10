@@ -1,0 +1,43 @@
+local function requestShot(): string
+	local config = equippedConfig()
+	local camera = Workspace.CurrentCamera
+	if not equipped or not config or not camera then return "stop" end
+	if player:GetAttribute("CombatState") == "ControllingDrone" then return "stop" end
+	if equipped:GetAttribute("Reloading") == true then return "wait" end
+	if (equipped:GetAttribute("Ammo") or 0) <= 0 then
+		requestReload()
+		return "wait"
+	end
+	-- Client-side rate gate: the server enforces the same interval, and matching
+	-- it here keeps spam from ever reaching a rejection.
+	local now = os.clock()
+	if now - lastLocalShotAt < config.FireInterval * 0.98 then
+		return "wait"
+	end
+	lastLocalShotAt = now
+
+	shotNumber += 1
+	shotId += 1
+	pendingShots[shotId] = { Config = config, Index = shotNumber, Aiming = aiming, SentAt = now }
+	-- Drop anything the server never answered so the table cannot grow forever.
+	for id, shot in pairs(pendingShots) do
+		if now - shot.SentAt > 3 then
+			pendingShots[id] = nil
+		end
+	end
+	request:FireServer(Protocol.WeaponFire, {
+		WeaponId = config.Id,
+		ShotId = shotId,
+		-- The server rebuilds the muzzle from the camera and this flag, so the
+		-- origin cannot be pushed around by the hand animation.
+		Aiming = aiming,
+		Direction = camera.CFrame.LookVector,
+		CameraPosition = camera.CFrame.Position,
+		-- The server accepts this only inside the tightly bounded shared pose.
+		-- It preserves the exact smoothed barrel location during ADS transitions.
+		MuzzlePosition = ViewmodelController.GetMuzzlePosition(),
+		Timestamp = Workspace:GetServerTimeNow(),
+	})
+	return "fired"
+end
+
