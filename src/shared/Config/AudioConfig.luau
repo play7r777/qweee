@@ -36,8 +36,6 @@ function AudioConfig.Resolve(cue: string): SoundSpec
 		return named("weapon_pistol")
 	elseif cue == "Weapon.M24" then
 		return named("weapon_sniper")
-	elseif cue == "Weapon.RPG7" then
-		return named("weapon_rpg")
 	elseif string.sub(cue, 1, 7) == "Weapon." then
 		return named("weapon_rifle")
 	elseif cue == "Weapon.Reload" then

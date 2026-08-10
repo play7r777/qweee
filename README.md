@@ -12,8 +12,8 @@ tank, armour or similar vehicle model.
   watchtower and checkpoint.
 - Props: crate stack, barrels, rubble, utility pole, dead tree, burned car,
   repeated fence segment and a forest pine.
-- Inventory: 3D AK-74, M4A1, Glock 17, M24, AR-15, Meshy Glock 17,
-  Long Range Rifle and RPG-7 models, plus 5.56, 7.62, 9mm and RPG projectile models.
+- Inventory: 3D AK-74, AR-15, Meshy Glock 17 and Long Range Rifle models,
+  plus the shared 5.56 projectile model that every weapon fires.
 
 Each has an OBJ, an MTL and the common `frontline_atlas.png` material texture.
 The exact inventory and gameplay tags live in

@@ -84,10 +84,6 @@ local function fallbackVisual(tool: Tool, handle: BasePart, config): Model
 	if config.Category == "Pistol" then
 		component(visual, handle, "Slide", Vector3.new(0.36, 0.24, 0.92), CFrame.new(0, 0.23, -0.52), metal, Enum.Material.Metal)
 		component(visual, handle, "Grip", Vector3.new(0.32, 0.74, 0.42), CFrame.new(0, -0.40, 0.18) * CFrame.Angles(math.rad(-14), 0, 0), rubber, Enum.Material.SmoothPlastic)
-	elseif config.Category == "Rocket" then
-		component(visual, handle, "LauncherTube", Vector3.new(0.52, 0.52, 2.95), CFrame.new(0, 0.03, -1.28), camo, Enum.Material.Metal, Enum.PartType.Cylinder)
-		component(visual, handle, "RearPad", Vector3.new(0.70, 0.70, 0.40), CFrame.new(0, 0.03, 0.40), rubber, Enum.Material.SmoothPlastic)
-		component(visual, handle, "FrontSight", Vector3.new(0.18, 0.34, 0.22), CFrame.new(0, 0.38, -2.20), metal, Enum.Material.Metal)
 	else
 		local barrelLength = config.Category == "Sniper" and 2.55 or (config.Category == "LMG" and 2.05 or 1.60)
 		component(visual, handle, "Receiver", Vector3.new(0.50, 0.45, 1.36), CFrame.new(0, 0.04, -0.44), metal, Enum.Material.Metal)

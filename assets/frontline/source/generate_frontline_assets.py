@@ -564,44 +564,8 @@ def make_weapon_ak74() -> bpy.types.Object:
     return b.finish()
 
 
-def make_weapon_m4a1() -> bpy.types.Object:
-    b = Builder("weapon_m4a1_01")
-    b.cube("Metal", (0, -0.15, 0.68), (0.50, 1.65, 0.52))
-    b.cube("Rubber", (0, 1.12, 0.61), (0.44, 1.18, 0.36))
-    b.cube("Camo", (0, -1.25, 0.62), (0.44, 0.82, 0.30))
-    weapon_barrel(b, 3.25, -2.45, 0.74, 0.09)
-    b.cube("Char", (0, 0.20, 0.22), (0.35, 0.62, 0.62), (math.radians(-11), 0, 0))
-    b.cylinder("Metal", (0, -0.42, 1.08), 0.12, 0.46, 8)
-    return b.finish()
 
 
-def make_weapon_glock17() -> bpy.types.Object:
-    b = Builder("weapon_glock17_01")
-    b.cube("Metal", (0, -0.28, 0.48), (0.42, 1.48, 0.38))
-    b.cube("Rubber", (0, 0.38, 0.16), (0.34, 0.62, 0.72), (math.radians(-13), 0, 0))
-    weapon_barrel(b, 0.48, -1.12, 0.52, 0.09)
-    b.cube("Metal", (0, -0.12, 0.82), (0.12, 0.66, 0.08))
-    return b.finish()
-
-
-def make_weapon_m24() -> bpy.types.Object:
-    b = Builder("weapon_m24_01")
-    b.cube("Camo", (0, 0.0, 0.58), (0.48, 2.25, 0.42))
-    b.cube("Rubber", (0, 1.75, 0.55), (0.44, 1.32, 0.36))
-    weapon_barrel(b, 5.3, -3.05, 0.78, 0.10)
-    b.cylinder("Metal", (0, -0.35, 1.05), 0.20, 1.35, 10, (math.radians(90), 0, 0))
-    b.cube("Char", (0, 0.18, 0.22), (0.35, 0.66, 0.62), (math.radians(-12), 0, 0))
-    return b.finish()
-
-
-def make_weapon_rpg7() -> bpy.types.Object:
-    b = Builder("weapon_rpg7_01")
-    b.cylinder("Camo", (0, -0.2, 0.72), 0.27, 4.6, 12, (math.radians(90), 0, 0))
-    b.cone("Warning", (0, -2.73, 0.72), 0.34, 0.12, 1.08, 12)
-    b.cone("Rubber", (0, 2.30, 0.72), 0.41, 0.30, 0.72, 12)
-    b.cube("Rubber", (0, 0.34, 0.16), (0.38, 0.72, 0.78), (math.radians(-12), 0, 0))
-    b.cube("Metal", (0, -0.42, 1.12), (0.25, 0.72, 0.14))
-    return b.finish()
 
 
 def make_bullet(asset_id: str, length: float, radius: float, tip: float) -> bpy.types.Object:
@@ -616,20 +580,7 @@ def make_bullet_556() -> bpy.types.Object:
     return make_bullet("bullet_556_01", 1.25, 0.13, 0.46)
 
 
-def make_bullet_762() -> bpy.types.Object:
-    return make_bullet("bullet_762_01", 1.54, 0.16, 0.57)
 
-
-def make_bullet_9mm() -> bpy.types.Object:
-    return make_bullet("bullet_9mm_01", 0.78, 0.14, 0.26)
-
-
-def make_rocket_rpg7() -> bpy.types.Object:
-    b = Builder("rocket_rpg7_01")
-    b.cylinder("Camo", (0, 0.36, 0.29), 0.29, 2.55, 12, (math.radians(90), 0, 0))
-    b.cone("Warning", (0, -1.23, 0.29), 0.41, 0.06, 1.05, 12)
-    b.cube("Metal", (0, 1.72, 0.29), (0.72, 0.68, 0.06))
-    return b.finish()
 
 
 ASSET_BUILDERS: list[tuple[str, Callable[[], bpy.types.Object]]] = [
@@ -655,14 +606,7 @@ ASSET_BUILDERS: list[tuple[str, Callable[[], bpy.types.Object]]] = [
     ("fence_segment_01", make_fence),
     ("forest_pine_01", make_forest_pine),
     ("weapon_ak74_01", make_weapon_ak74),
-    ("weapon_m4a1_01", make_weapon_m4a1),
-    ("weapon_glock17_01", make_weapon_glock17),
-    ("weapon_m24_01", make_weapon_m24),
-    ("weapon_rpg7_01", make_weapon_rpg7),
     ("bullet_556_01", make_bullet_556),
-    ("bullet_762_01", make_bullet_762),
-    ("bullet_9mm_01", make_bullet_9mm),
-    ("rocket_rpg7_01", make_rocket_rpg7),
 ]
 
 

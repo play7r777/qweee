@@ -21,9 +21,10 @@ playable with correctly sized fallback structures.
 | X | Detonate FPV drone |
 | F | Launch / park FPV drone |
 
-The initial loadout includes AK-74, M4A1, Glock 17, M24, AR-15, Meshy Glock 17,
-Long Range Rifle and RPG-7. Each tool's ammo and reserve are server-controlled
-replicated attributes.
+The initial loadout is AK-74, AR-15, Meshy Glock 17 and Long Range Rifle —
+the four weapons backed by real imported meshes. Every one of them fires the
+same 5.56 round. Each tool's ammo and reserve are server-controlled replicated
+attributes.
 
 ## Authority model
 
@@ -34,8 +35,7 @@ timestamps and rate/cooldowns are valid, and that its own ammo/reload/heat state
 permits the action. It raycasts ballistic travel, applies the weapon's damage
 and headshot multiplier, and broadcasts cosmetic tracers separately.
 
-RPGs use a server-owned physical projectile. C4 and mines use the same
-server-side explosion and damage services; both react to bullets and nearby
+C4 and mines use the server-side explosion and damage services; both react to bullets and nearby
 explosions, while C4 can damage its owner. Mines use reliable proximity checks
 after arming. FPV movement remains server-authoritative, with bounded inputs, an armed impact fuse and radial damage: `F` parks the drone in place without detonating it, it can be re-entered after a five-second
 cooldown, and its armed fuse detonates on any swept collision after the 0.65-second launch grace period. Bullets and `X` also detonate it; blast falloff can damage the owner.
